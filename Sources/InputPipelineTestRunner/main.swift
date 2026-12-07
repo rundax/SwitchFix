@@ -655,6 +655,19 @@ run("secure focus fails closed") {
     }
 }
 
+run("hebrew: keys and script rules in the input pipeline") {
+    // Goal: Hebrew punctuation-key letters stay inside words, and Hebrew is never mixed up with Cyrillic.
+    check(KeyboardMonitor.capturedKind(forText: "\u{05F3}") == .character("\u{05F3}"), "geresh is captured as part of a word")
+    check(KeyboardMonitor.capturedKind(forText: "\u{05F4}") == .character("\u{05F4}"), "gershayim is captured as part of a word")
+    check(KeyboardMonitor.capturedKind(forText: ",") == .character(","), "',' stays a word character (ת key)")
+    check(KeyboardMonitor.capturedKind(forText: ".") == .character("."), "'.' stays a word character (ץ key)")
+    check(KeyboardMonitor.capturedKind(forText: "!") == .boundary("!"), "control: '!' is a boundary")
+    check(ScriptAnalyzer.containsScript(for: .hebrew, in: "שלום"), "Hebrew selections are eligible when switching from Hebrew")
+    check(!ScriptAnalyzer.containsScript(for: .hebrew, in: "привіт"), "Cyrillic selections are not Hebrew")
+    check(!ScriptAnalyzer.containsScript(for: .russian, in: "שלום"), "Hebrew selections are not Russian")
+    check(!ScriptAnalyzer.containsScript(for: .english, in: "שלום"), "Hebrew selections are not English")
+}
+
 run("layout-switch selection source script") {
     check(
         ScriptAnalyzer.containsScript(for: .english, in: "hello [test]"),

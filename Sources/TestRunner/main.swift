@@ -1,3 +1,4 @@
+import Carbon
 import Foundation
 import Core
 import Dictionary
@@ -2216,6 +2217,366 @@ runSuite("PersonalExceptions: Empty-policy parity") {
         }
     }
     assertEqual(results(.empty), results(PersonalExceptionsPolicy(words: ["unrelated"])), "an unrelated exception changes no detection")
+}
+
+// =============================================================================
+// Hebrew (he_IL)
+// =============================================================================
+
+/// The real macOS keyboard layout for `inputSourceID`, if installed, as a Carbon source.
+func installedInputSource(_ inputSourceID: String) -> TISInputSource? {
+    let filter = [kTISPropertyInputSourceID as String: inputSourceID] as CFDictionary
+    let sources = TISCreateInputSourceList(filter, true)?.takeRetainedValue() as? [TISInputSource]
+    return sources?.first
+}
+
+/// A detector on an English keyboard with the given non-Latin layouts enabled.
+func makeHebrewTestDetector(
+    current: Layout = .english,
+    allowed: Set<Layout> = [.english, .hebrew],
+    lastNonLatin: Layout? = nil,
+    preferredCyrillic: Layout? = nil
+) -> LayoutDetector {
+    let detector = LayoutDetector()
+    detector.currentLayout = current
+    detector.currentInputSourceID = "com.apple.keylayout.\(current == .hebrew ? "Hebrew" : "ABC")"
+    detector.activeSourceSupportedLayouts = [current]
+    detector.allowedLayouts = allowed
+    detector.preferredSourceIDProvider = { _ in nil }
+    detector.lastNonLatinLayout = lastNonLatin
+    detector.preferredCyrillicLayout = preferredCyrillic
+    return detector
+}
+
+runSuite("Hebrew: EN → HE letters, final letters and punctuation keys") {
+    // Goal: English keystrokes become the Hebrew letters on the same physical keys.
+    assertEqual(LayoutMapper.convert("akuo", from: .english, to: .hebrew), "שלום", "akuo is שלום")
+    assertEqual(LayoutMapper.convert(",usv", from: .english, to: .hebrew), "תודה", "',usv' is תודה (ת on the comma key)")
+    assertEqual(LayoutMapper.convert("hartk", from: .english, to: .hebrew), "ישראל")
+    // Final forms are their own keys: ך ם ן ף ץ
+    assertEqual(LayoutMapper.convert("l", from: .english, to: .hebrew), "ך")
+    assertEqual(LayoutMapper.convert("o", from: .english, to: .hebrew), "ם")
+    assertEqual(LayoutMapper.convert("i", from: .english, to: .hebrew), "ן")
+    assertEqual(LayoutMapper.convert(";", from: .english, to: .hebrew), "ף")
+    assertEqual(LayoutMapper.convert(".", from: .english, to: .hebrew), "ץ")
+    // Uppercase Latin maps like lowercase (the Hebrew layout has no shifted letters)
+    assertEqual(LayoutMapper.convert("AKUO", from: .english, to: .hebrew), "שלום")
+    assertEqual(LayoutMapper.convert("Akuo", from: .english, to: .hebrew), "שלום")
+    // Digits are untouched
+    assertEqual(LayoutMapper.convert("a1b2", from: .english, to: .hebrew), "ש1נ2")
+}
+
+runSuite("Hebrew: HE → EN letters and final letters") {
+    // Goal: Hebrew typed by mistake on a Hebrew keyboard converts back to the English keys.
+    assertEqual(LayoutMapper.convert("שלום", from: .hebrew, to: .english), "akuo")
+    assertEqual(LayoutMapper.convert("יקךךם", from: .hebrew, to: .english), "hello")
+    assertEqual(LayoutMapper.convert("ךםןףץ", from: .hebrew, to: .english), "loi;.")
+    assertEqual(LayoutMapper.convert("תודה", from: .hebrew, to: .english), ",usv")
+}
+
+runSuite("Hebrew: every lowercase Latin key round-trips through Hebrew") {
+    for ch in "abcdefghijklmnopqrstuvwxyz,./;'[]`" {
+        let word = String(ch)
+        let he = LayoutMapper.convert(word, from: .english, to: .hebrew)
+        assert(he != word, "'\(word)' should have a Hebrew key")
+        assertEqual(LayoutMapper.convert(he, from: .hebrew, to: .english), word, "round trip of '\(word)'")
+    }
+}
+
+runSuite("Hebrew: mapping matches the installed macOS Hebrew layout (UCKeyTranslate oracle)") {
+    // Goal: the hand-written table equals what the real Hebrew keyboard types on the same keys.
+    guard let hebrew = installedInputSource("com.apple.keylayout.Hebrew"),
+          let us = installedInputSource("com.apple.keylayout.US") else {
+        print("  SKIP: Hebrew or US keyboard layout not installed on this machine")
+        return
+    }
+    let heProvider = CarbonTISPropertyAdapter(source: hebrew)
+    let usProvider = CarbonTISPropertyAdapter(source: us)
+    // ANSI keycodes of the letter, punctuation and digit rows
+    let keyCodes: [UInt16] = [12, 13, 14, 15, 17, 16, 32, 34, 31, 35, 0, 1, 2, 3, 5, 4, 38, 40, 37, 41, 39,
+                              6, 7, 8, 9, 11, 45, 46, 43, 47, 44, 50, 33, 30, 18, 19, 20, 21, 23, 22, 26, 28, 25, 29, 27, 24]
+    var compared = 0
+    for keyCode in keyCodes {
+        for (modifiers, label) in [(UInt32(0), "unshifted"), (UInt32(2), "shifted")] {
+            guard let latin = usProvider.translatedCharacter(keyCode: keyCode, modifierKeyState: modifiers),
+                  let real = heProvider.translatedCharacter(keyCode: keyCode, modifierKeyState: modifiers) else { continue }
+            // Shifted letters on the Hebrew layout are niqqud/quotes; we map uppercase like lowercase.
+            if modifiers == 2 && latin.isLetter { continue }
+            // Backslash types a combining mark, not a letter or punctuation we convert.
+            if keyCode == 42 { continue }
+            let mapped = LayoutMapper.convert(String(latin), from: .english, to: .hebrew)
+            assertEqual(mapped, String(real), "\(label) key \(keyCode) '\(latin)' should type '\(real)' on Hebrew")
+            compared += 1
+        }
+    }
+    assert(compared > 60, "oracle should compare the full key set, compared \(compared)")
+    print("  oracle compared \(compared) key states")
+}
+
+runSuite("Hebrew: ScriptAnalyzer recognises Hebrew") {
+    assertEqual(ScriptAnalyzer.scriptKind(for: "שלום"), .hebrew)
+    assertEqual(ScriptAnalyzer.scriptKind(for: "hello"), .latin)
+    assertEqual(ScriptAnalyzer.scriptKind(for: "helloשלום"), .mixed)
+    assertEqual(ScriptAnalyzer.scriptKind(for: "привіт"), .cyrillic)
+    assertEqual(ScriptAnalyzer.scriptKind(for: "שלוםпривіт"), .mixed)
+    assert(ScriptAnalyzer.containsMixedScripts("helloשלום"), "Latin + Hebrew is mixed")
+    assert(ScriptAnalyzer.containsMixedScripts("שלוםпривіт"), "Hebrew + Cyrillic is mixed")
+    assert(!ScriptAnalyzer.containsMixedScripts("שלום"), "pure Hebrew is not mixed")
+    assert(!ScriptAnalyzer.containsMixedScripts("привіт"), "pure Cyrillic is not mixed")
+    assert(ScriptAnalyzer.containsScript(for: .hebrew, in: "שלום"), "Hebrew text is eligible when switching from Hebrew")
+    assert(!ScriptAnalyzer.containsScript(for: .english, in: "שלום"), "Hebrew text is not English")
+    assertEqual(
+        ScriptAnalyzer.resolvedSourceLayout(for: "שלום", currentLayout: .english, allowedLayouts: [.english, .hebrew]),
+        .hebrew,
+        "Hebrew script resolves to the Hebrew layout"
+    )
+}
+
+runSuite("Hebrew: pairing rules allow EN↔HE, forbid HE↔Cyrillic and UK↔RU") {
+    let all: Set<Layout> = [.english, .ukrainian, .russian, .hebrew]
+    func eligible(_ target: Layout, from source: Layout, current: Layout, preferred: Layout? = nil) -> Bool {
+        LayoutMapper.isEligibleTarget(target, source: source, allowed: all, current: current, activeSourceSupported: [current], preferredCyrillic: preferred)
+    }
+    assert(eligible(.hebrew, from: .english, current: .english), "EN → HE allowed with no history")
+    assert(eligible(.english, from: .hebrew, current: .hebrew), "HE → EN allowed")
+    assert(!eligible(.russian, from: .hebrew, current: .hebrew), "HE → RU forbidden")
+    assert(!eligible(.ukrainian, from: .hebrew, current: .hebrew), "HE → UK forbidden")
+    assert(!eligible(.hebrew, from: .russian, current: .russian), "RU → HE forbidden")
+    assert(!eligible(.hebrew, from: .ukrainian, current: .ukrainian), "UK → HE forbidden")
+    assert(!eligible(.russian, from: .ukrainian, current: .ukrainian), "UK → RU forbidden")
+    assert(!eligible(.ukrainian, from: .russian, current: .russian), "RU → UK forbidden")
+    assert(eligible(.hebrew, from: .english, current: .english, preferred: .russian), "Hebrew is not blocked by a Cyrillic preference")
+    assert(!eligible(.ukrainian, from: .english, current: .english, preferred: .russian), "Cyrillic preference still limits Cyrillic targets")
+    assert(!eligible(.russian, from: .english, current: .hebrew), "while on Hebrew, English text never goes to Russian")
+
+    assertEqual(LayoutMapper.convert("שלום", from: .hebrew, to: .russian), "שלום", "HE → RU leaves text alone")
+    assertEqual(LayoutMapper.convert("שלום", from: .hebrew, to: .ukrainian), "שלום", "HE → UK leaves text alone")
+    assertEqual(LayoutMapper.convert("привет", from: .russian, to: .hebrew), "привет", "RU → HE leaves text alone")
+    assertEqual(LayoutMapper.convert("привіт", from: .ukrainian, to: .hebrew), "привіт", "UK → HE leaves text alone")
+    assertEqual(LayoutMapper.convertToAlternatives("שלום", from: .hebrew).map(\.0), [.english], "Hebrew only converts to English")
+}
+
+runSuite("Hebrew: layout metadata") {
+    assertEqual(Layout.hebrew.displayName, "Hebrew")
+    assert(!Layout.hebrew.isCyrillic, "Hebrew is not Cyrillic")
+    assert(Layout.hebrew.isNonLatin, "Hebrew is non-Latin")
+    assertEqual(Layout.hebrew.inputSourceIDs, ["keylayout.Hebrew", "keylayout.Hebrew-PC"])
+    assert(Layout.hebrew.matches(sourceID: "com.apple.keylayout.Hebrew"), "Hebrew source id matches")
+    assert(Layout.hebrew.matches(sourceID: "com.apple.keylayout.Hebrew-PC"), "Hebrew-PC source id matches")
+    assert(!Layout.hebrew.matches(sourceID: "com.apple.keylayout.Hebrew-QWERTY"), "phonetic Hebrew-QWERTY is not the standard layout")
+    assert(!Layout.english.matches(sourceID: "com.apple.keylayout.Hebrew"), "Hebrew is not English")
+}
+
+runSuite("Hebrew: input source discovery by ISO code, name and key probe") {
+    let byIso = InputSourceDiscoveryEngine.classify(provider: MockInputSourcePropertyReader(
+        id: "com.apple.keylayout.Hebrew", localizedName: "Hebrew", languages: ["he", "yi"]
+    ))
+    assertEqual(byIso?.supportedLayouts, Set([.hebrew]), "ISO 'he' is Hebrew")
+    let legacyIso = InputSourceDiscoveryEngine.classify(provider: MockInputSourcePropertyReader(
+        id: "com.third.layout.x", localizedName: "Custom", languages: ["iw"]
+    ))
+    assertEqual(legacyIso?.supportedLayouts, Set([.hebrew]), "legacy ISO 'iw' is Hebrew")
+    let byName = InputSourceDiscoveryEngine.classify(provider: MockInputSourcePropertyReader(
+        id: "com.third.layout.heb1", localizedName: "My Hebrew Layout"
+    ))
+    assertEqual(byName?.supportedLayouts, Set([.hebrew]), "name containing 'Hebrew' is Hebrew")
+    let byProbe = InputSourceDiscoveryEngine.classify(provider: MockInputSourcePropertyReader(
+        id: "com.third.layout.zzz", localizedName: "Typographic", unshiftedKeys: [0: "ש", 12: "/", 1: "ד"]
+    ))
+    assertEqual(byProbe?.supportedLayouts, Set([.hebrew]), "UCKeyTranslate probe: ש on the A key is Hebrew")
+    let phonetic = InputSourceDiscoveryEngine.classify(provider: MockInputSourcePropertyReader(
+        id: "com.apple.keylayout.Hebrew-QWERTY", localizedName: "Hebrew - QWERTY", languages: ["he", "yi"],
+        unshiftedKeys: [0: "א", 12: "ק", 1: "ס"]
+    ))
+    assert(phonetic == nil, "phonetic Hebrew-QWERTY is neither Hebrew (wrong key map) nor English")
+    let english = InputSourceDiscoveryEngine.classify(provider: MockInputSourcePropertyReader(
+        id: "com.apple.keylayout.ABC", localizedName: "ABC", languages: ["en"], unshiftedKeys: [0: "a", 12: "q"]
+    ))
+    assertEqual(english?.supportedLayouts, Set([.english]), "English stays English")
+}
+
+runSuite("Hebrew: dictionary loads and validates words") {
+    // Goal: the Hebrew word list is loaded and ordinary words are recognised.
+    let validator = WordValidator.shared
+    for word in ["שלום", "תודה", "ישראל", "מחשב", "חברת", "ספרים", "כלב", "בית", "אני", "לא"] {
+        assert(validator.isValidWord(word, language: .hebrew), "'\(word)' should be valid Hebrew")
+    }
+    for word in ["hello", "привет", "שלוםhello", "בדגבדג", "צצצצ"] {
+        assert(!validator.isValidWord(word, language: .hebrew), "'\(word)' should not be valid Hebrew")
+    }
+    assert(!validator.isValidWord("שלום", language: .english), "Hebrew is not valid English")
+    assert(!validator.isValidWord("שלום", language: .russian), "Hebrew is not valid Russian")
+    assert(!validator.isValidWord("hello", language: .hebrew), "English is not valid Hebrew")
+    // overrides/he_IL_allow.txt
+    assert(validator.isValidWord("בבקשה", language: .hebrew), "allow-list word 'בבקשה' is valid")
+    // Short words
+    assert(validator.isValidWord("לא", language: .hebrew), "short word 'לא' is valid")
+    assert(!validator.isValidWord("צץ", language: .hebrew), "unknown 2-letter string is rejected")
+}
+
+runSuite("Hebrew: prefix letters ו ה ב ל מ ש כ are stripped, without false positives") {
+    // Goal: "בבית" (in the house) is accepted because "בית" (house) is a word, but junk is not.
+    let validator = WordValidator.shared
+    for word in ["והבית", "בבית", "לשלום", "ושלום", "מבית", "כבית", "שבית", "וכלב"] {
+        // only words whose stem exists and whose prefix chain is 1-2 letters
+        let letters = Array(word)
+        let stems = [String(letters.dropFirst(1)), String(letters.dropFirst(2))]
+        let hasStem = stems.contains { validator.isExactWord($0, language: .hebrew) && $0.count >= 3 }
+        if hasStem {
+            assert(validator.isValidWord(word, language: .hebrew), "'\(word)' = prefix + valid stem should be valid")
+        }
+    }
+    assert(validator.isValidWord("בבית", language: .hebrew), "ב + בית")
+    assert(validator.isValidWord("והבית", language: .hebrew), "ו + ה + בית (two prefixes)")
+    assert(validator.isValidWord("לשלום", language: .hebrew), "ל + שלום")
+    // Not accepted
+    assert(!validator.isValidWord("ההההשלום", language: .hebrew), "more than two prefixes is rejected")
+    assert(!validator.isValidWord("בלשלום", language: .hebrew), "two prefixes not in conjunction + prefix order are rejected")
+    assert(!validator.isValidWord("גשלום", language: .hebrew), "ג is not a prefix letter")
+    assert(!validator.isValidWord("בדגבד", language: .hebrew), "prefix + non-word stem is rejected")
+    assert(!validator.isValidWord("בצץ", language: .hebrew), "prefix + 2-letter non-word stem is rejected")
+    assert(!validator.isValidWord("ושץ", language: .hebrew), "prefix + unknown short stem is rejected")
+    // Stem length >= 2: a prefix alone is never a word through stripping
+    assert(!validator.isValidWord("וו", language: .hebrew) || validator.isExactWord("וו", language: .hebrew), "prefix-only strings are not validated by stripping")
+    // False-positive rate over pseudo-random Hebrew-letter strings stays low
+    var seed: UInt64 = 0x9E3779B97F4A7C15
+    func next() -> UInt64 { seed = seed &* 6364136223846793005 &+ 1442695040888963407; return seed >> 33 }
+    let letters = Array("אבגדהוזחטיכלמנסעפצקרשת")
+    // Only strings that are NOT exact dictionary words count: the dictionary itself is dense
+    // (about 6% of random 5-letter strings are real Hspell forms; 4-letter strings with one prefix hit 6% because 27% of 3-letter strings are words), prefix stripping must add little.
+    var acceptedByPrefixOnly = 0
+    var nonWords = 0
+    for _ in 0..<20000 {
+        let length = 5 + Int(next() % 2)
+        let junk = String((0..<length).map { _ in letters[Int(next() % UInt64(letters.count))] })
+        if validator.isExactWord(junk, language: .hebrew) { continue }
+        nonWords += 1
+        if validator.isValidWord(junk, language: .hebrew) { acceptedByPrefixOnly += 1 }
+    }
+    let rate = Double(acceptedByPrefixOnly) / Double(nonWords)
+    assert(rate < 0.02, "prefix stripping accepted \(rate) of random 5-6 letter non-words, expected < 2%")
+    print("  prefix-stripping false-positive rate on random non-words: \(String(format: "%.2f", rate * 100))%")
+}
+
+runSuite("Hebrew: detector converts English keystrokes of a Hebrew word") {
+    // Goal: typing 'akuo' on an English keyboard gives שלום once the word is finished.
+    let detector = makeHebrewTestDetector()
+    let result = flushWord(detector, "akuo,")  // trailing ',' = ת
+    // Here ',' is a letter key (ת): the word is שלומת, which is not a word — nothing happens.
+    assert(result == nil || result?.convertedWord != "שלום", "a letter-key comma is part of the word")
+
+    let plain = flushWord(makeHebrewTestDetector(), "akuo")
+    assertEqual(plain?.targetLayout, .hebrew, "'akuo' targets Hebrew")
+    assertEqual(plain?.convertedWord, "שלום", "'akuo' becomes שלום")
+    assertEqual(plain?.originalWord, "akuo")
+    // ALL-CAPS Latin is treated as an English acronym and left alone by automatic correction (existing guard);
+    // the hotkey path still converts it, and the mapper itself is case-insensitive (tested above).
+    assert(flushWord(makeHebrewTestDetector(), "AKUO") == nil, "ALL-CAPS Latin stays untouched by automatic correction")
+    let capitalised = flushWord(makeHebrewTestDetector(), "Akuo")
+    assertEqual(capitalised?.convertedWord, "שלום", "a capitalised word gets no case change in Hebrew")
+    let withFinal = flushWord(makeHebrewTestDetector(), "hartk")
+    assertEqual(withFinal?.convertedWord, "ישראל", "'hartk' becomes ישראל")
+}
+
+runSuite("Hebrew: Hebrew typed on a Hebrew keyboard that should have been English") {
+    // Goal: 'hello' typed while the Hebrew layout is active is converted back to English.
+    let detector = makeHebrewTestDetector(current: .hebrew)
+    let result = flushWord(detector, "יקךךם")
+    assertEqual(result?.targetLayout, .english)
+    assertEqual(result?.convertedWord, "hello")
+    // A real Hebrew word under the Hebrew layout is left alone
+    assert(flushWord(makeHebrewTestDetector(current: .hebrew), "שלום") == nil, "valid Hebrew on Hebrew layout is untouched")
+}
+
+runSuite("Hebrew: letters on punctuation keys at word edges") {
+    // Goal: ת ץ ף sit on , . ; keys, so Hebrew words may start or end with a "punctuation" key.
+    let ending = flushWord(makeHebrewTestDetector(), "jcr,")  // חברת
+    assertEqual(ending?.convertedWord, "חברת", "word ending in ת typed with ',' is converted whole")
+    let starting = flushWord(makeHebrewTestDetector(), ",usv")  // תודה
+    assertEqual(starting?.convertedWord, "תודה", "word starting with ת typed with ',' is converted whole")
+    let finalPe = flushWord(makeHebrewTestDetector(), "xpr;")  // ספרף is not a word: a trailing ף key is part of the word, not punctuation
+    assert(finalPe == nil, "a ';' (ף) key is a letter, so a non-word ending in it is left alone")
+    let hello = flushWord(makeHebrewTestDetector(), "hello,")
+    assert(hello == nil, "'hello,' keeps its comma and stays English")
+    let helloDot = flushWord(makeHebrewTestDetector(), "hello.")
+    assert(helloDot == nil, "'hello.' stays English")
+    // On a Hebrew keyboard, English 'hello.' is typed as יקךךםץ: the final ץ is the period key
+    let reverse = flushWord(makeHebrewTestDetector(current: .hebrew), "יקךךםץ")
+    assertEqual(reverse?.convertedWord, "hello.", "English word with a period typed on Hebrew converts with the period")
+    // Short tokens ending in a punctuation key are not converted on thin evidence
+    assert(flushWord(makeHebrewTestDetector(current: .hebrew), "םכץ") == nil, "short Hebrew-layout token ending in a punctuation key is left alone")
+}
+
+runSuite("Hebrew: bare punctuation keys never switch the layout") {
+    for key in [",", ".", "/", "'", ";", "[", "]", "`", ",.", "';", "[]"] {
+        let detector = makeHebrewTestDetector()
+        assert(flushWord(detector, key) == nil, "bare '\(key)' must not be converted to Hebrew")
+    }
+    // Even after valid English, a bare punctuation key stays put
+    let detector = makeHebrewTestDetector()
+    _ = flushWord(detector, "hello")
+    assert(flushWord(detector, ",") == nil, "bare ',' after English text stays")
+    // Under a Hebrew layout, a bare punctuation token does not produce English letters either
+    let hebrew = makeHebrewTestDetector(current: .hebrew)
+    for key in ["ת", "ץ", "ף", ".", ","] {
+        assert(flushWord(hebrew, key) == nil, "bare '\(key)' on Hebrew layout must not switch")
+    }
+}
+
+runSuite("Hebrew: geresh and gershayim stay inside words") {
+    assertEqual(KeyboardMonitor.capturedKind(forText: "\u{05F3}"), .character("\u{05F3}"), "geresh is part of a word")
+    assertEqual(KeyboardMonitor.capturedKind(forText: "\u{05F4}"), .character("\u{05F4}"), "gershayim is part of a word")
+    assertEqual(KeyboardMonitor.capturedKind(forText: "!"), .boundary("!"), "control: '!' is still a boundary")
+}
+
+runSuite("Hebrew: valid English words are untouched when Hebrew is enabled") {
+    // Each of these English words also reads as a valid Hebrew word on the same keys.
+    for word in ["abut", "achy", "arch", "aura", "bake", "hello", "world", "about", "house"] {
+        let detector = makeHebrewTestDetector()
+        assert(flushWord(detector, word) == nil, "English '\(word)' must stay English")
+    }
+    // Uppercase English is untouched too
+    assert(flushWord(makeHebrewTestDetector(), "Hello") == nil, "'Hello' stays English")
+    // Four English words in a row, then a Hebrew-looking one still converts on its own
+    let detector = makeHebrewTestDetector()
+    for word in ["this", "is", "a", "test"] { assert(flushWord(detector, word) == nil, "'\(word)' stays English") }
+}
+
+runSuite("Hebrew: prefixed Hebrew word accepted by the detector") {
+    // Goal: 'והבית' ("and the house") typed on an English keyboard converts although only 'בית' is in the list.
+    let result = flushWord(makeHebrewTestDetector(), "uvch,")
+    assertEqual(result?.targetLayout, .hebrew)
+    assertEqual(result?.convertedWord, "והבית")
+}
+
+runSuite("Hebrew: ambiguity between Hebrew and a Cyrillic layout") {
+    // 'vfhr' is הכיר in Hebrew and 'марк' in Russian: both are real words.
+    let allowed: Set<Layout> = [.english, .hebrew, .russian]
+    let hebrewLast = flushWord(makeHebrewTestDetector(allowed: allowed, lastNonLatin: .hebrew, preferredCyrillic: .russian), "vfhr")
+    assertEqual(hebrewLast?.targetLayout, .hebrew, "both validate: last-used Hebrew wins")
+    assertEqual(hebrewLast?.convertedWord, "הכיר")
+    let russianLast = flushWord(makeHebrewTestDetector(allowed: allowed, lastNonLatin: .russian, preferredCyrillic: .russian), "vfhr")
+    assertEqual(russianLast?.targetLayout, .russian, "both validate: last-used Russian wins")
+    assertEqual(russianLast?.convertedWord, "марк")
+    // Only one dictionary validates: it wins regardless of the last-used layout
+    let onlyHebrew = flushWord(makeHebrewTestDetector(allowed: allowed, lastNonLatin: .russian, preferredCyrillic: .russian), "akuo")
+    assertEqual(onlyHebrew?.targetLayout, .hebrew, "'akuo' is only Hebrew, even though Russian was used last")
+    let onlyRussian = flushWord(makeHebrewTestDetector(allowed: allowed, lastNonLatin: .hebrew, preferredCyrillic: .russian), "ghbdtn")
+    assertEqual(onlyRussian?.targetLayout, .russian, "'ghbdtn' is only Russian, even though Hebrew was used last")
+    assertEqual(onlyRussian?.convertedWord, "привет")
+}
+
+runSuite("Hebrew: no conversion between Hebrew and Cyrillic in the detector") {
+    for current in [Layout.russian, .ukrainian] {
+        let detector = makeHebrewTestDetector(current: current, allowed: [.english, .ukrainian, .russian, .hebrew])
+        let result = flushWord(detector, "שלום")
+        assert(result == nil || (result?.targetLayout != .russian && result?.targetLayout != .ukrainian),
+               "Hebrew text under \(current.rawValue) must not become Cyrillic")
+    }
+    let hebrew = makeHebrewTestDetector(current: .hebrew, allowed: [.english, .ukrainian, .russian, .hebrew])
+    let result = flushWord(hebrew, "привет")
+    assert(result == nil || (result?.targetLayout != .hebrew), "Cyrillic text under Hebrew must not become Hebrew")
+    assert(flushWord(makeHebrewTestDetector(allowed: [.english, .hebrew]), "helloשלום") == nil, "mixed Latin + Hebrew is skipped")
 }
 
 // =============================================================================

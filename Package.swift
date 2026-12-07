@@ -26,6 +26,7 @@ let package = Package(
                 .copy("Resources/en_US.txt"),
                 .copy("Resources/ru_RU.txt"),
                 .copy("Resources/uk_UA.txt"),
+                .copy("Resources/he_IL.txt"),
                 .copy("Resources/overrides")
             ]
         ),

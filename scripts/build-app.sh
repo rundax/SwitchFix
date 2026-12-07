@@ -30,6 +30,7 @@ compile_bin_if_needed() {
 compile_bin_if_needed "en_US"
 compile_bin_if_needed "ru_RU"
 compile_bin_if_needed "uk_UA"
+compile_bin_if_needed "he_IL"
 
 echo "Building $APP_NAME in release mode..."
 cd "$PROJECT_DIR"
@@ -114,7 +115,7 @@ if [ -d "$PRODUCTS_DIR/SwitchFix_Dictionary.bundle" ]; then
     echo "Copied dictionary bundle to Contents/Resources/."
 
     DICT_BUNDLE="$APP_BUNDLE/Contents/Resources/SwitchFix_Dictionary.bundle"
-    for lang in en_US ru_RU uk_UA; do
+    for lang in en_US ru_RU uk_UA he_IL; do
         BIN_PATH="$PROJECT_DIR/.build/dictionary-bin/${lang}.bin"
         if [ -f "$BIN_PATH" ]; then
             cp "$BIN_PATH" "$DICT_BUNDLE/"

@@ -6,6 +6,7 @@ public enum Language: String, CaseIterable {
     case english = "en_US"
     case ukrainian = "uk_UA"
     case russian = "ru_RU"
+    case hebrew = "he_IL"
 }
 
 public class DictionaryLoader {

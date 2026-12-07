@@ -31,6 +31,11 @@ public class WordValidator {
     private static let latinLowercaseRange: ClosedRange<UInt32> = 0x0061...0x007A
     private static let latinUppercaseRange: ClosedRange<UInt32> = 0x0041...0x005A
     private static let cyrillicRange: ClosedRange<UInt32> = 0x0400...0x052F
+    private static let hebrewRange: ClosedRange<UInt32> = 0x0590...0x05FF
+
+    /// Hebrew one-letter prefixes (and, the, in, to, from, that, like) that attach to the next word.
+    private static let hebrewPrefixes: Set<Character> = ["ו", "ה", "ב", "ל", "מ", "ש", "כ"]
+    private static let hebrewMinStemLength = 2
 
     /// Validate a word with exact dictionary membership and bounded short-word correction.
     public func validate(_ word: String, language: Language, allowSuggestion: Bool = false) -> ValidationResult {
@@ -73,6 +78,10 @@ public class WordValidator {
         }
 
         if language == .english, isEnglishInflectionValid(normalized) {
+            return ValidationResult(isValid: true, correctedWord: nil)
+        }
+
+        if language == .hebrew, isHebrewPrefixedValid(normalized) {
             return ValidationResult(isValid: true, correctedWord: nil)
         }
 
@@ -139,6 +148,31 @@ public class WordValidator {
 
     private func isExactDictionaryWord(_ word: String, language: Language) -> Bool {
         return loader.containsExact(word, language: language)
+    }
+
+    /// Accepts a word made of one or two Hebrew prefix letters plus a dictionary stem.
+    /// A 2-letter stem must be a known short word (the dictionary has many rare 2-letter entries
+    /// that would otherwise validate random letter pairs), and two prefixes must be a conjunction (ו/ש) followed by ה ב ל מ כ.
+    private func isHebrewPrefixedValid(_ word: String) -> Bool {
+        let letters = Array(word)
+        for count in 1...2 {
+            guard letters.count - count >= WordValidator.hebrewMinStemLength,
+                  letters.prefix(count).allSatisfy({ WordValidator.hebrewPrefixes.contains($0) }) else {
+                break
+            }
+            let stem = String(letters.dropFirst(count))
+            if stem.count == 2 {
+                if count == 1, SuggestionEngine.shortWords[.hebrew]?.contains(stem) == true { return true }
+                continue
+            }
+            // Two prefixes follow Hebrew grammar: a conjunction/relativiser (ו or ש) first, then
+            // ה ב ל מ כ ("והבית" = and + the + house). Other pairs are too likely to be noise.
+            if count == 2 && !(["ו", "ש"].contains(letters[0]) && ["ה", "ב", "ל", "מ", "כ"].contains(letters[1])) {
+                continue
+            }
+            if loader.containsExact(stem, language: .hebrew) { return true }
+        }
+        return false
     }
 
     private func isEnglishContractionValid(_ word: String) -> Bool {
@@ -302,6 +336,7 @@ public class WordValidator {
     private func matchesExpectedScript(_ word: String, language: Language) -> Bool {
         var hasLatin = false
         var hasCyrillic = false
+        var hasHebrew = false
 
         for scalar in word.unicodeScalars where scalar.properties.isAlphabetic {
             let value = scalar.value
@@ -316,14 +351,21 @@ public class WordValidator {
                 continue
             }
 
+            if WordValidator.hebrewRange.contains(value) {
+                hasHebrew = true
+                continue
+            }
+
             return false
         }
 
         switch language {
         case .english:
-            return hasLatin && !hasCyrillic
+            return hasLatin && !hasCyrillic && !hasHebrew
         case .ukrainian, .russian:
-            return hasCyrillic && !hasLatin
+            return hasCyrillic && !hasLatin && !hasHebrew
+        case .hebrew:
+            return hasHebrew && !hasLatin && !hasCyrillic
         }
     }
 

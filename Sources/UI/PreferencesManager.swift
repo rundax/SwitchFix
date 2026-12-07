@@ -24,6 +24,7 @@ public class PreferencesManager {
         static let revertHotkeyModifiers = "SwitchFix_revertHotkeyModifiers"
         static let enabledLayouts = "SwitchFix_enabledLayouts"
         static let lastCyrillicLayout = "SwitchFix_lastCyrillicLayout"
+        static let lastNonLatinLayout = "SwitchFix_lastNonLatinLayout"
         static let legacyAllowCyrillicToCyrillic = "SwitchFix_allowCyrillicToCyrillic"
     }
 
@@ -49,6 +50,16 @@ public class PreferencesManager {
         set {
             guard let newValue, newValue.isCyrillic, newValue != lastCyrillicLayout else { return }
             defaults.set(newValue.rawValue, forKey: Keys.lastCyrillicLayout)
+        }
+    }
+
+    /// The non-Latin layout (Cyrillic or Hebrew) the user was last on. Breaks ties when typed Latin
+    /// letters are a valid word in more than one non-Latin language.
+    public var lastNonLatinLayout: Layout? {
+        get { defaults.string(forKey: Keys.lastNonLatinLayout).flatMap { Layout(rawValue: $0) }.flatMap { $0.isNonLatin ? $0 : nil } }
+        set {
+            guard let newValue, newValue.isNonLatin, newValue != lastNonLatinLayout else { return }
+            defaults.set(newValue.rawValue, forKey: Keys.lastNonLatinLayout)
         }
     }
 

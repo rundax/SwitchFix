@@ -541,9 +541,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if currentLayout.isCyrillic {
             PreferencesManager.shared.lastCyrillicLayout = currentLayout
         }
+        if currentLayout.isNonLatin {
+            PreferencesManager.shared.lastNonLatinLayout = currentLayout
+        }
         inputEngine?.updateDetectionConfiguration(
             allowedLayouts: effectiveAllowed,
             preferredCyrillicLayout: PreferencesManager.shared.lastCyrillicLayout,
+            lastNonLatinLayout: PreferencesManager.shared.lastNonLatinLayout,
             activeSourceSupportedLayouts: inputSourceManager.activeSourceSupportedLayouts(),
             ukrainianFromVariant: currentVariant,
             ukrainianToVariant: preferredVariant

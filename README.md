@@ -30,8 +30,9 @@ A macOS menu bar utility that automatically corrects keyboard layout mistakes. T
 - **Permissions indicator** — shows the status of required macOS permissions in the app menu.
 - **Undo** — `Cmd+Z` within 5 seconds reverts the last correction.
 - **Revert hotkey** — `CapsLock` reverts the last correction (configurable).
-- **Three languages** — English (US/ABC/British/Dvorak/Colemak), Ukrainian, and Russian, with native macOS language metadata used to discover installed layouts.
-- **Safer layout pairing** — English converts to your most recently used Cyrillic layout; Ukrainian and Russian text are never converted into each other.
+- **Four languages** — English (US/ABC/British/Dvorak/Colemak), Ukrainian, Russian, and Hebrew, with native macOS language metadata used to discover installed layouts.
+- **Hebrew layouts** — the macOS "Hebrew" layout is supported. "Hebrew-QWERTY" is phonetic and is not supported.
+- **Safer layout pairing** — English converts to your most recently used non-Latin layout (Cyrillic or Hebrew); Ukrainian and Russian text are never converted into each other.
 - **Smart filtering** — skips password fields, URLs, emails, camelCase, mixed scripts.
 - **App blacklist** — disabled in terminals, IDEs, and code editors by default (toggle per app).
 - **Launch at Login** — optional auto-start.
@@ -168,3 +169,5 @@ log stream --level debug --style compact --predicate 'subsystem == "com.switchfi
 ## License
 
 MIT
+
+The Hebrew word list (`Sources/Dictionary/Resources/he_IL.txt`) is derived from [Hspell](http://hspell.ivrix.org.il/) and is licensed under AGPL-3.0, see `Sources/Dictionary/Resources/he_IL.SOURCE.md`.

@@ -8,6 +8,7 @@ public enum AutomaticDictionaryReadiness {
         case .english: language = .english
         case .ukrainian: language = .ukrainian
         case .russian: language = .russian
+        case .hebrew: language = .hebrew
         }
         return DictionaryLoader.shared.prewarm(language: language)
     }

@@ -67,7 +67,7 @@ public final class KeyboardMonitor {
         return set
     }()
 
-    private static let softBoundaryCharacterSet = CharacterSet(charactersIn: ",.;'[]`<>:\"{}~")
+    private static let softBoundaryCharacterSet = CharacterSet(charactersIn: ",.;'[]`<>:\"{}~\u{05F3}\u{05F4}")
 
     public init(captureState: CaptureStateStore? = nil) {
         if let captureState {

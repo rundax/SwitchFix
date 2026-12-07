@@ -18,6 +18,7 @@ public struct InputSourceDiscoveryEngine {
                 let code = lang.prefix(2).lowercased()
                 if code == "uk" { layouts.insert(.ukrainian) }
                 if code == "ru" { layouts.insert(.russian) }
+                if code == "he" || code == "iw" { layouts.insert(.hebrew) }
                 if code == "en" { layouts.insert(.english) }
             }
         }
@@ -30,12 +31,18 @@ public struct InputSourceDiscoveryEngine {
         if normalized.contains("russian") || normalized.contains("rus") || normalized.contains("-ru") {
             layouts.insert(.russian)
         }
+        if normalized.contains("hebrew") {
+            layouts.insert(.hebrew)
+        }
         if normalized.contains("birman") {
             // Birman layout variants natively support Russian and Ukrainian typography
             layouts.insert(.russian)
             layouts.insert(.ukrainian)
         }
-        if normalized.contains("colemak") || normalized.contains("dvorak") || normalized.contains("workman") || normalized.contains("qwerty") {
+        // Hebrew-QWERTY and Yiddish-QWERTY are phonetic Hebrew-script layouts, not English ones.
+        let isHebrewScriptName = normalized.contains("hebrew") || normalized.contains("yiddish")
+        if normalized.contains("colemak") || normalized.contains("dvorak") || normalized.contains("workman")
+            || (normalized.contains("qwerty") && !isHebrewScriptName) {
             layouts.insert(.english)
         }
         for layout in Layout.allCases {
@@ -50,6 +57,14 @@ public struct InputSourceDiscoveryEngine {
         let keyQ = provider.translatedCharacter(keyCode: 12, modifierKeyState: 0).map { String($0).lowercased() }
         let keyCloseBracket = provider.translatedCharacter(keyCode: 30, modifierKeyState: 0).map { String($0).lowercased() }
         let keyQuote = provider.translatedCharacter(keyCode: 39, modifierKeyState: 0).map { String($0).lowercased() }
+
+        // The Hebrew table follows the standard SI-1452 layout (ש on the A key). Phonetic layouts such
+        // as Hebrew-QWERTY would convert wrongly, so a probed key A other than ש disqualifies Hebrew.
+        if keyA == "ש" {
+            layouts.insert(.hebrew)
+        } else if let keyA, !keyA.isEmpty {
+            layouts.remove(.hebrew)
+        }
 
         if keyQ == "й" && keyA == "ф" {
             // Definitive Cyrillic ЙЦУКЕН layout

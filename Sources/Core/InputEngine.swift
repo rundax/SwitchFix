@@ -179,8 +179,8 @@ public final class InputEngine {
                 return
             }
 
-            // Cyrillic ↔ Cyrillic (Ukrainian ↔ Russian) conversion is not supported.
-            guard !(oldLayout.isCyrillic && newLayout.isCyrillic) else {
+            // Non-Latin ↔ non-Latin conversion (Ukrainian ↔ Russian, Hebrew ↔ Cyrillic) is not supported.
+            guard !(oldLayout.isNonLatin && newLayout.isNonLatin) else {
                 return
             }
 
@@ -270,6 +270,7 @@ public final class InputEngine {
     public func updateDetectionConfiguration(
         allowedLayouts: Set<Layout>,
         preferredCyrillicLayout: Layout? = nil,
+        lastNonLatinLayout: Layout? = nil,
         activeSourceSupportedLayouts: Set<Layout> = [.english],
         ukrainianFromVariant: UkrainianKeyboardVariant,
         ukrainianToVariant: UkrainianKeyboardVariant
@@ -281,6 +282,7 @@ public final class InputEngine {
             self.detectionConfiguration.withLock { value in
                 value.allowedLayouts = allowedLayouts
                 value.preferredCyrillicLayout = preferredCyrillicLayout
+                value.lastNonLatinLayout = lastNonLatinLayout
                 value.activeSourceSupportedLayouts = activeSourceSupportedLayouts
                 value.ukrainianFromVariant = ukrainianFromVariant
                 value.ukrainianToVariant = ukrainianToVariant
@@ -562,13 +564,17 @@ public final class InputEngine {
                 }
 
                 let configuration = self.detectionConfiguration.withLock { $0 }
-                if let selectedText, !selectedText.isEmpty,
-                   let (targetLayout, converted) = LayoutMapper.convertToAlternatives(
-                    selectedText,
+                // The non-Latin layout used last is tried first, so Hebrew is not shadowed by Cyrillic.
+                let selectionAlternatives = LayoutMapper.convertToAlternatives(
+                    selectedText ?? "",
                     from: context.layout,
                     ukrainianFromVariant: configuration.ukrainianFromVariant,
                     ukrainianToVariant: configuration.ukrainianToVariant
-                   ).first(where: { target, _ in
+                )
+                let orderedAlternatives = selectionAlternatives.filter { $0.0 == configuration.lastNonLatinLayout }
+                    + selectionAlternatives.filter { $0.0 != configuration.lastNonLatinLayout }
+                if let selectedText, !selectedText.isEmpty,
+                   let (targetLayout, converted) = orderedAlternatives.first(where: { target, _ in
                     LayoutMapper.isEligibleTarget(
                         target,
                         source: context.layout,

@@ -76,6 +76,10 @@ public class LayoutDetector {
     /// Cyrillic ↔ Cyrillic (Ukrainian ↔ Russian) conversion is intentionally unsupported.
     public var preferredCyrillicLayout: Layout?
 
+    /// The non-Latin layout (Cyrillic or Hebrew) the user was last on. When an English-typed word
+    /// reads as a valid word in more than one non-Latin language, this layout is tried first.
+    public var lastNonLatinLayout: Layout?
+
     private enum RecentOutcome {
         case valid(Layout)
         case corrected(from: Layout, to: Layout)
@@ -108,6 +112,8 @@ public class LayoutDetector {
         set.subtract(CharacterSet(charactersIn: "'’`-"))
         // Keep punctuation keys that may correspond to letters in other layouts.
         set.subtract(CharacterSet(charactersIn: ",.;'[]`<>:\"{}~"))
+        // Hebrew geresh / gershayim sit on the `w` key and Shift+`'` of the Hebrew layout.
+        set.subtract(CharacterSet(charactersIn: "\u{05F3}\u{05F4}"))
         return set
     }()
 
@@ -117,6 +123,7 @@ public class LayoutDetector {
     private static let latinLowercaseRange: ClosedRange<UInt32> = 0x0061...0x007A
     private static let latinUppercaseRange: ClosedRange<UInt32> = 0x0041...0x005A
     private static let cyrillicRange: ClosedRange<UInt32> = 0x0400...0x052F
+    private static let hebrewRange = ScriptAnalyzer.hebrewRange
 
     /// The currently active keyboard layout (set externally by InputSourceManager).
     public var currentLayout: Layout = .english {
@@ -332,7 +339,7 @@ public class LayoutDetector {
 
         let sourceLayout = resolvedSourceLayout(for: word)
 
-        // Skip if the word contains mixed scripts (both Latin and Cyrillic)
+        // Skip if the word mixes scripts (Latin, Cyrillic, Hebrew)
         if containsMixedScripts(word) {
             SwitchFixLog.detector.debug("mixed scripts skipped chars=\(word.count)")
             state = .buffering
@@ -385,7 +392,7 @@ public class LayoutDetector {
         // If the word is typed in a script not supported by active layouts, but is ALREADY valid
         // in an allowed alternative layout, switch layout without modifying the text (layout-only switch).
         if !activeLayouts.contains(sourceLayout), allowedLayouts.contains(sourceLayout) {
-            let isCyrillicCrossSwitch = currentLayout.isCyrillic && sourceLayout.isCyrillic
+            let isCyrillicCrossSwitch = currentLayout.isNonLatin && sourceLayout.isNonLatin
             if !isCyrillicCrossSwitch {
                 let candidateLanguage = languageForLayout(sourceLayout)
                 if validator.validate(currentValidationInput, language: candidateLanguage, allowSuggestion: false).isValid {
@@ -466,7 +473,7 @@ public class LayoutDetector {
         }
 
         // Try converting to alternative layouts
-        let alternatives = LayoutMapper.convertToAlternatives(
+        let eligibleAlternatives = LayoutMapper.convertToAlternatives(
             word,
             from: sourceLayout,
             ukrainianFromVariant: ukrainianFromVariant,
@@ -475,6 +482,10 @@ public class LayoutDetector {
             .filter { targetLayout, _ in
                 isEligibleTarget(targetLayout, sourceLayout: sourceLayout)
             }
+        // Several non-Latin languages may validate the same keystrokes. Candidates are tried in
+        // order and the first dictionary-valid one wins, so the language used last goes first.
+        let alternatives = eligibleAlternatives.filter { $0.0 == lastNonLatinLayout }
+            + eligibleAlternatives.filter { $0.0 != lastNonLatinLayout }
         for (targetLayout, converted) in alternatives {
             // Self-switch suppression: if target layout uses the exact same physical input source already active
             if isSelfSwitch(targetLayout) {
@@ -518,6 +529,15 @@ public class LayoutDetector {
                 // Prevent 'fake switches' where a letter key maps to punctuation at the start of a word.
                 // e.g. 'бігу' (no prefix) -> ',sue' (prefix ',').
                 if tokenParts.prefix.count > originalParts.prefix.count {
+                    continue
+                }
+
+                // Hebrew letters ת ף ץ share keys with , ; . — typed on a Hebrew layout they read as
+                // trailing punctuation in English. That is a genuine "hello," only with solid evidence.
+                if sourceLayout == .hebrew,
+                   tokenParts.suffix.count > originalParts.suffix.count,
+                   tokenParts.core.count < 3 {
+                    SwitchFixLog.detector.debug("suppressed short Hebrew-to-English conversion ending in punctuation key")
                     continue
                 }
 
@@ -941,6 +961,8 @@ public class LayoutDetector {
 
     private func applyCase(from original: String, to word: String) -> String {
         guard !word.isEmpty else { return word }
+        // Hebrew has no letter case.
+        if word.unicodeScalars.contains(where: { LayoutDetector.hebrewRange.contains($0.value) }) { return word }
         if isAllUppercase(original) {
             return word.uppercased()
         }
@@ -998,6 +1020,7 @@ public class LayoutDetector {
         case .english: vowels = LayoutDetector.englishVowels
         case .ukrainian: vowels = LayoutDetector.ukrainianVowels
         case .russian: vowels = LayoutDetector.russianVowels
+        case .hebrew: return false  // abjad: the vowel rule does not apply
         }
         for scalar in text.unicodeScalars where vowels.contains(scalar) {
             return true
@@ -1011,29 +1034,19 @@ public class LayoutDetector {
         case .english: return .english
         case .ukrainian: return .ukrainian
         case .russian: return .russian
+        case .hebrew: return .hebrew
         }
     }
 
-    /// Check if a string contains both Latin and Cyrillic characters.
+    /// Check if a string mixes Latin, Cyrillic and/or Hebrew letters.
     private func containsMixedScripts(_ text: String) -> Bool {
-        var hasLatin = false
-        var hasCyrillic = false
-        for char in text {
-            for scalar in char.unicodeScalars {
-                if (scalar.value >= 0x0041 && scalar.value <= 0x005A) || (scalar.value >= 0x0061 && scalar.value <= 0x007A) {
-                    hasLatin = true
-                } else if (scalar.value >= 0x0400 && scalar.value <= 0x04FF) {
-                    hasCyrillic = true
-                }
-            }
-            if hasLatin && hasCyrillic { return true }
-        }
-        return false
+        ScriptAnalyzer.containsMixedScripts(text)
     }
 
     private enum ScriptKind {
         case latin
         case cyrillic
+        case hebrew
         case mixed
         case unknown
     }
@@ -1065,6 +1078,8 @@ public class LayoutDetector {
                 }
             }
             return inferCyrillicLayout(for: word) ?? currentLayout
+        case .hebrew:
+            return allowedLayouts.contains(.hebrew) ? .hebrew : currentLayout
         case .mixed, .unknown:
             return currentLayout
         }
@@ -1073,6 +1088,7 @@ public class LayoutDetector {
     private func scriptKind(for text: String) -> ScriptKind {
         var hasLatin = false
         var hasCyrillic = false
+        var hasHebrew = false
 
         for scalar in text.unicodeScalars where scalar.properties.isAlphabetic {
             let value = scalar.value
@@ -1080,14 +1096,17 @@ public class LayoutDetector {
                 hasLatin = true
             } else if LayoutDetector.cyrillicRange.contains(value) {
                 hasCyrillic = true
+            } else if LayoutDetector.hebrewRange.contains(value) {
+                hasHebrew = true
             }
-            if hasLatin && hasCyrillic {
+            if (hasLatin ? 1 : 0) + (hasCyrillic ? 1 : 0) + (hasHebrew ? 1 : 0) > 1 {
                 return .mixed
             }
         }
 
         if hasLatin { return .latin }
         if hasCyrillic { return .cyrillic }
+        if hasHebrew { return .hebrew }
         return .unknown
     }
 

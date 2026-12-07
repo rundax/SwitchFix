@@ -7,6 +7,7 @@ public func languageCode(for layout: Layout) -> String {
     case .english: return "en"
     case .ukrainian: return "uk"
     case .russian: return "ru"
+    case .hebrew: return "he"
     }
 }
 
@@ -15,6 +16,7 @@ public func layout(forLanguageCode code: String) -> Layout? {
     case "en": return .english
     case "uk": return .ukrainian
     case "ru": return .russian
+    case "he": return .hebrew
     default: return nil
     }
 }

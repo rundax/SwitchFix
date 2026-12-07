@@ -4,6 +4,7 @@ import Utils
 public struct DetectionConfiguration: Equatable, Sendable {
     public var allowedLayouts: Set<Layout>
     public var preferredCyrillicLayout: Layout?
+    public var lastNonLatinLayout: Layout?
     public var activeSourceSupportedLayouts: Set<Layout>
     public var ukrainianFromVariant: UkrainianKeyboardVariant
     public var ukrainianToVariant: UkrainianKeyboardVariant
@@ -12,6 +13,7 @@ public struct DetectionConfiguration: Equatable, Sendable {
     public init(
         allowedLayouts: Set<Layout> = Set(Layout.allCases),
         preferredCyrillicLayout: Layout? = nil,
+        lastNonLatinLayout: Layout? = nil,
         activeSourceSupportedLayouts: Set<Layout> = [.english],
         ukrainianFromVariant: UkrainianKeyboardVariant = .standard,
         ukrainianToVariant: UkrainianKeyboardVariant = .standard,
@@ -19,6 +21,7 @@ public struct DetectionConfiguration: Equatable, Sendable {
     ) {
         self.allowedLayouts = allowedLayouts
         self.preferredCyrillicLayout = preferredCyrillicLayout
+        self.lastNonLatinLayout = lastNonLatinLayout
         self.activeSourceSupportedLayouts = activeSourceSupportedLayouts
         self.ukrainianFromVariant = ukrainianFromVariant
         self.ukrainianToVariant = ukrainianToVariant
@@ -69,6 +72,7 @@ public func evaluateDetection(
     detector.activeSourceSupportedLayouts = configuration.activeSourceSupportedLayouts
     detector.allowedLayouts = configuration.allowedLayouts
     detector.preferredCyrillicLayout = configuration.preferredCyrillicLayout
+    detector.lastNonLatinLayout = configuration.lastNonLatinLayout
     detector.ukrainianFromVariant = configuration.ukrainianFromVariant
     detector.ukrainianToVariant = configuration.ukrainianToVariant
     detector.syncRun(request.precedingRun, currentTokenID: request.sequence)

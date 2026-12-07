@@ -9,20 +9,27 @@ public enum Layout: String, CaseIterable, Equatable, Sendable {
     case english
     case ukrainian
     case russian
+    case hebrew
 
     public var displayName: String {
         switch self {
         case .english: return "English"
         case .ukrainian: return "Ukrainian"
         case .russian: return "Russian"
+        case .hebrew: return "Hebrew"
         }
     }
 
     public var isCyrillic: Bool {
         switch self {
         case .ukrainian, .russian: return true
-        case .english: return false
+        case .english, .hebrew: return false
         }
+    }
+
+    /// Any layout whose script is not Latin (Cyrillic or Hebrew).
+    public var isNonLatin: Bool {
+        self != .english
     }
 
     /// The primary macOS input source identifier for this layout.
@@ -50,6 +57,10 @@ public enum Layout: String, CaseIterable, Equatable, Sendable {
             "keylayout.Russian",
             "keylayout.RussianWin",
             "keylayout.Russian-Phonetic",
+        ]
+        case .hebrew: return [
+            "keylayout.Hebrew",
+            "keylayout.Hebrew-PC",
         ]
         }
     }
@@ -102,10 +113,31 @@ public class LayoutMapper {
         return map
     }()
 
+    // EN (QWERTY) → HE — standard macOS Hebrew layout, probed with UCKeyTranslate (see HebrewLayoutProbeTests).
+    // Final letters (ךםןףץ) are separate keys, so the mapping is 1:1 with no contextual shaping.
+    // The layout has no shifted letters, so uppercase Latin maps like lowercase.
+    private static let enToHeBase: [Character: Character] = [
+        "q": "/", "w": "׳", "e": "ק", "r": "ר", "t": "א", "y": "ט", "u": "ו", "i": "ן", "o": "ם", "p": "פ",
+        "[": "]", "]": "[", "a": "ש", "s": "ד", "d": "ג", "f": "כ", "g": "ע", "h": "י", "j": "ח", "k": "ל",
+        "l": "ך", ";": "ף", "'": ",", "z": "ז", "x": "ס", "c": "ב", "v": "ה", "b": "נ", "n": "מ", "m": "צ",
+        ",": "ת", ".": "ץ", "/": ".", "`": ";",
+        // Shifted punctuation that differs from US (brackets mirror in a right-to-left layout)
+        "\"": "״", "<": ">", ">": "<", "{": "}", "}": "{", "(": ")", ")": "(", "&": "₪",
+    ]
+
+    private static let enToHe: [Character: Character] = {
+        var map = enToHeBase
+        for (key, value) in enToHeBase where key.isLowercase && key.isASCII {
+            map[Character(key.uppercased())] = value
+        }
+        return map
+    }()
+
     // Pre-built reverse mappings
     private static let ruToEn: [Character: Character] = buildReverse(enToRu)
     private static let ukStandardToEn: [Character: Character] = buildReverse(enToUkStandard)
     private static let ukLegacyToEn: [Character: Character] = buildReverse(enToUkLegacy)
+    private static let heToEn: [Character: Character] = buildReverse(enToHeBase)
 
     private static func buildReverse(_ map: [Character: Character]) -> [Character: Character] {
         var result = [Character: Character]()
@@ -129,7 +161,9 @@ public class LayoutMapper {
         case (.russian, .english):   return ruToEn
         case (.ukrainian, .english):
             return ukrainianFromVariant == .legacy ? ukLegacyToEn : ukStandardToEn
-        // Cyrillic ↔ Cyrillic (Ukrainian ↔ Russian) conversion is intentionally unsupported.
+        case (.english, .hebrew):    return enToHe
+        case (.hebrew, .english):    return heToEn
+        // Non-Latin ↔ non-Latin (Ukrainian ↔ Russian, Hebrew ↔ Cyrillic) conversion is intentionally unsupported.
         default: return nil
         }
     }
@@ -201,10 +235,10 @@ public class LayoutMapper {
     }
 
     /// Whether `target` may be used when correcting text typed on `source`.
-    /// Only Cyrillic ↔ Latin conversions are allowed. Latin text maps to exactly one Cyrillic
-    /// layout: `currentCyrillic` when the user is on a Cyrillic layout (plus the other Cyrillic
-    /// layouts of a hybrid active source), otherwise `preferredCyrillic`; with no history every
-    /// allowed Cyrillic layout is eligible.
+    /// Only non-Latin ↔ Latin conversions are allowed (never Hebrew ↔ Cyrillic or Ukrainian ↔ Russian).
+    /// Latin text maps to exactly one non-Latin layout when the user is on one: `current` (plus the
+    /// other layouts of a hybrid active source). Otherwise Hebrew is always eligible and Cyrillic
+    /// text maps to `preferredCyrillic`; with no history every allowed Cyrillic layout is eligible.
     public static func isEligibleTarget(
         _ target: Layout,
         source: Layout,
@@ -214,12 +248,13 @@ public class LayoutMapper {
         preferredCyrillic: Layout?
     ) -> Bool {
         guard allowed.contains(target) else { return false }
-        guard target.isCyrillic else { return true }
-        if source.isCyrillic { return false }
-        if current.isCyrillic {
+        guard target.isNonLatin else { return true }
+        if source.isNonLatin { return false }
+        if current.isNonLatin {
             if target == current { return true }
             return activeSourceSupported.contains(current) && activeSourceSupported.contains(target)
         }
+        guard target.isCyrillic else { return true }
         guard let preferred = preferredCyrillic, allowed.contains(preferred) else { return true }
         return target == preferred
     }

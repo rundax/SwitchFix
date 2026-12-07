@@ -120,6 +120,8 @@ public final class InputSourceManager {
                 value.currentLayout = .ukrainian
             } else if supported.contains(.russian) {
                 value.currentLayout = .russian
+            } else if supported.contains(.hebrew) {
+                value.currentLayout = .hebrew
             } else if supported.contains(.english) {
                 value.currentLayout = .english
             } else {
@@ -345,6 +347,7 @@ public final class InputSourceManager {
         let lowered = sourceID.lowercased()
         if lowered.contains("russian") { matched.insert(.russian) }
         if lowered.contains("ukrainian") { matched.insert(.ukrainian) }
+        if lowered.contains("hebrew") { matched.insert(.hebrew) }
         if lowered.contains("birman") {
             matched.insert(.russian)
             matched.insert(.ukrainian)

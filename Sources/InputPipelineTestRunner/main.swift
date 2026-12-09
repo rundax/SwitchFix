@@ -655,6 +655,237 @@ run("secure focus fails closed") {
     }
 }
 
+run("manual layout switch re-resolves focus for the live epoch (#15)") {
+    let pid: pid_t = 100
+    let store = CaptureStateStore(context: context(epoch: 1, pid: pid), hotkeys: HotkeyConfiguration(hotkeyModifiers: 0))
+    // Globe keyDown is captured as navigation: focus becomes unknown at epoch E.
+    let globe = store.capture(
+        timestamp: 1, kind: .navigation, keyCode: 179, flagsRawValue: 0,
+        isAutorepeat: false, sourcePID: 1, sourceUserData: 0
+    )
+    check(globe.context.secureFocus == .unknown && globe.context.epoch == 2, "the switch key leaves focus unknown at a new epoch")
+    // The input source notification replaces the context (E+1) and inherits the unknown focus.
+    let switched = store.replaceContext(
+        frontmostPID: pid, appAllowed: true, layout: .russian,
+        inputSourceID: "com.test.russian", secureFocus: globe.context.secureFocus
+    )
+    check(store.resolveFocus(.notSecure, frontmostPID: pid, epoch: globe.context.epoch) == nil, "the result for E is discarded as stale")
+    check(store.contextAwaitingFocus(frontmostPID: pid)?.epoch == switched.epoch, "the live epoch still awaits focus, so it is queried again")
+    check(store.contextAwaitingFocus(frontmostPID: pid + 1) == nil, "another application's result does not re-query this one")
+
+    guard let resolved = store.resolveFocus(.notSecure, frontmostPID: pid, epoch: switched.epoch) else {
+        check(false, "a result for the live epoch must apply")
+        return
+    }
+    check(store.contextAwaitingFocus(frontmostPID: pid) == nil, "resolved focus needs no further query")
+    var machine = automaticMachine(switched)
+    _ = machine.updateContext(resolved)
+    var sequence: UInt64 = 10
+    type("ghbdtn", into: &machine, from: &sequence, context: resolved)
+    let flushed = press(.boundary(" "), into: &machine, from: &sequence, context: resolved)
+    check(flushed.contains { if case .flush(word: "ghbdtn", _, _, _) = $0 { return true }; return false }, "the fresh result restores buffering")
+
+    // Fail closed: an inherited secure focus is re-queried too, and never buffers meanwhile.
+    let secure = store.resolveFocus(.secure, frontmostPID: pid, epoch: switched.epoch)
+    check(secure?.secureFocus == .secure, "secure focus resolves for the live epoch")
+    let back = store.replaceContext(
+        frontmostPID: pid, appAllowed: true, layout: .english,
+        inputSourceID: "com.test.english", secureFocus: .secure
+    )
+    check(store.contextAwaitingFocus(frontmostPID: pid)?.epoch == back.epoch, "inherited secure focus is re-queried as well")
+    var secureMachine = automaticMachine(back)
+    type("ghbdtn", into: &secureMachine, from: &sequence, context: back)
+    check(secureMachine.currentBuffer.isEmpty, "inherited secure focus must not buffer before re-resolution")
+}
+
+run("keystrokes typed before focus resolves never reach correction as a fragment (#15)") {
+    let unknown = context(epoch: 2, focus: .unknown)
+    let resolved = context(epoch: 2, focus: .notSecure)
+    var machine = automaticMachine(unknown)
+    var sequence: UInt64 = 0
+    type("g", into: &machine, from: &sequence, context: unknown)
+    check(machine.isInvalidUntilBoundary, "an untracked keystroke taints the word in progress")
+    _ = machine.updateContext(resolved)
+    check(machine.isInvalidUntilBoundary, "focus resolving in the same application keeps the taint")
+    type("hbdtn", into: &machine, from: &sequence, context: resolved)
+    check(machine.currentBuffer.isEmpty, "the tail of the word must not be buffered")
+    let hotkey = press(.hotkey, into: &machine, from: &sequence, context: resolved)
+    check(hotkey == [.requestManualCorrection(word: nil, sequence: sequence, context: resolved)], "the hotkey must not correct the tail (ghbdtn -> gпривет)")
+    _ = press(.boundary(" "), into: &machine, from: &sequence, context: resolved)
+    type("ghbdtn", into: &machine, from: &sequence, context: resolved)
+    let flushed = press(.boundary(" "), into: &machine, from: &sequence, context: resolved)
+    check(flushed.contains { if case .flush(word: "ghbdtn", _, _, _) = $0 { return true }; return false }, "the next word is judged normally")
+
+    machine = automaticMachine(unknown)
+    _ = press(.delete, into: &machine, from: &sequence, context: unknown)
+    _ = machine.updateContext(resolved)
+    check(machine.isInvalidUntilBoundary, "an untracked delete taints the word in progress too")
+
+    machine = automaticMachine(unknown)
+    type("g", into: &machine, from: &sequence, context: unknown)
+    let otherApp = context(epoch: 3, pid: 101)
+    _ = machine.updateContext(otherApp)
+    check(!machine.isInvalidUntilBoundary, "switching applications starts a fresh word")
+    type("abc", into: &machine, from: &sequence, context: otherApp)
+    check(machine.currentBuffer == "abc", "the first word in the other application buffers")
+
+    machine = automaticMachine(resolved)
+    type("ghb", into: &machine, from: &sequence, context: resolved)
+    let relayout = context(epoch: 3, layout: .russian, sourceID: "com.test.russian")
+    _ = machine.updateContext(relayout)
+    type("dtn", into: &machine, from: &sequence, context: relayout)
+    check(machine.currentBuffer.isEmpty, "a context change mid-word in the same application must not buffer the tail")
+}
+
+run("focus requests never regress to an older epoch (#15)") {
+    let pid = ProcessInfo.processInfo.processIdentifier
+    let lock = NSLock()
+    var epochs: [UInt64] = []
+    let coordinator = AccessibilityFocusCoordinator(
+        onFocusInvalidated: { _ in nil },
+        onResolved: { resolution in
+            lock.lock()
+            epochs.append(resolution.epoch)
+            lock.unlock()
+        }
+    )
+    coordinator.observeApplication(pid: pid, epoch: 5)
+    coordinator.focusMayChange(pid: pid, epoch: 7)
+    // Delivered late for an epoch the source change already replaced.
+    coordinator.focusMayChange(pid: pid, epoch: 6)
+    RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+    coordinator.stop()
+    lock.lock()
+    let observed = epochs
+    lock.unlock()
+    check(!observed.isEmpty, "the live focus query must resolve")
+    check(observed.allSatisfy { $0 == 7 }, "a late request for an older epoch must not replace the live query, got \(observed)")
+}
+
+run("lone modifier taps (#16)") {
+    let ms: UInt64 = 1_000_000
+    let control = CGEventFlags.maskControl.rawValue
+    let shift = CGEventFlags.maskShift.rawValue
+    let leftControl: UInt64 = 0x0001, rightControl: UInt64 = 0x2000, leftShift: UInt64 = 0x0002
+
+    var detector = ModifierTapDetector()
+    check(detector.modifierChanged(keyCode: 59, flagsRawValue: control | leftControl, timestamp: 0) == nil, "a press alone does not fire")
+    check(detector.modifierChanged(keyCode: 59, flagsRawValue: 0, timestamp: 120 * ms) == 59, "left Control pressed and released alone is a tap")
+    check(detector.modifierChanged(keyCode: 59, flagsRawValue: 0, timestamp: 130 * ms) == nil, "a repeated release does not fire twice")
+
+    _ = detector.modifierChanged(keyCode: 62, flagsRawValue: control | rightControl, timestamp: 0)
+    _ = detector.modifierChanged(keyCode: 62, flagsRawValue: control | rightControl, timestamp: 10 * ms)
+    check(detector.modifierChanged(keyCode: 62, flagsRawValue: 0, timestamp: 100 * ms) == 62, "a repeated press event keeps the tap; right Control taps")
+
+    _ = detector.modifierChanged(keyCode: 59, flagsRawValue: control | leftControl, timestamp: 0)
+    check(detector.modifierChanged(keyCode: 59, flagsRawValue: 0, timestamp: ModifierTapDetector.maximumHoldNanoseconds) == 59, "a release at the hold limit still taps")
+    _ = detector.modifierChanged(keyCode: 59, flagsRawValue: control | leftControl, timestamp: 0)
+    check(detector.modifierChanged(keyCode: 59, flagsRawValue: 0, timestamp: ModifierTapDetector.maximumHoldNanoseconds + 1) == nil, "a long hold is not a tap")
+
+    _ = detector.modifierChanged(keyCode: 59, flagsRawValue: control | leftControl, timestamp: 0)
+    _ = detector.modifierChanged(keyCode: 56, flagsRawValue: control | shift | leftControl | leftShift, timestamp: 10 * ms)
+    _ = detector.modifierChanged(keyCode: 56, flagsRawValue: control | leftControl, timestamp: 20 * ms)
+    check(detector.modifierChanged(keyCode: 59, flagsRawValue: 0, timestamp: 30 * ms) == nil, "Control+Shift is a chord, not a tap")
+
+    _ = detector.modifierChanged(keyCode: 56, flagsRawValue: shift | leftShift, timestamp: 0)
+    _ = detector.modifierChanged(keyCode: 59, flagsRawValue: control | shift | leftControl | leftShift, timestamp: 10 * ms)
+    check(detector.modifierChanged(keyCode: 59, flagsRawValue: shift | leftShift, timestamp: 20 * ms) == nil, "Control pressed while Shift is held does not tap")
+    _ = detector.modifierChanged(keyCode: 56, flagsRawValue: 0, timestamp: 30 * ms)
+
+    _ = detector.modifierChanged(keyCode: 59, flagsRawValue: control | leftControl, timestamp: 0)
+    _ = detector.modifierChanged(keyCode: 62, flagsRawValue: control | leftControl | rightControl, timestamp: 10 * ms)
+    _ = detector.modifierChanged(keyCode: 62, flagsRawValue: control | leftControl, timestamp: 20 * ms)
+    check(detector.modifierChanged(keyCode: 59, flagsRawValue: 0, timestamp: 30 * ms) == nil, "both Control keys together are not a tap")
+
+    _ = detector.modifierChanged(keyCode: 59, flagsRawValue: control | leftControl, timestamp: 0)
+    detector.cancel()
+    check(detector.modifierChanged(keyCode: 59, flagsRawValue: 0, timestamp: 50 * ms) == nil, "a key, click or tap reset in between cancels the tap")
+
+    _ = detector.modifierChanged(keyCode: 59, flagsRawValue: control | leftControl, timestamp: 0)
+    _ = detector.modifierChanged(keyCode: 57, flagsRawValue: control | leftControl | CGEventFlags.maskAlphaShift.rawValue, timestamp: 10 * ms)
+    check(detector.modifierChanged(keyCode: 59, flagsRawValue: 0, timestamp: 20 * ms) == nil, "Caps Lock in between cancels the tap")
+
+    _ = detector.modifierChanged(keyCode: 59, flagsRawValue: control, timestamp: 0)
+    check(detector.modifierChanged(keyCode: 59, flagsRawValue: 0, timestamp: 50 * ms) == 59, "events without side bits still tap")
+
+    let either = ModifierTap(key: .control, side: .either)
+    let left = ModifierTap(key: .control, side: .left)
+    check(either.matches(keyCode: 59) && either.matches(keyCode: 62) && !either.matches(keyCode: 58), "either side matches both Control keys only")
+    check(left.matches(keyCode: 59) && !left.matches(keyCode: 62), "a side-specific tap matches only that key")
+    check(ModifierTap(keyCode: 61) == ModifierTap(key: .option, side: .right), "physical key codes map to key and side")
+    check(ModifierTap(keyCode: 57) == nil && ModifierTap(keyCode: 63) == nil, "Caps Lock and Fn are not tap keys")
+    for tap in ModifierTap.Key.allCases.flatMap({ key in ModifierTap.Side.allCases.map { ModifierTap(key: key, side: $0) } }) {
+        check(ModifierTap(storageValue: tap.storageValue) == tap, "\(tap.storageValue) must round-trip")
+    }
+    check(ModifierTap(storageValue: "") == nil && ModifierTap(storageValue: "control") == nil && ModifierTap(storageValue: "ctrl.left") == nil, "invalid stored values are ignored")
+    check(ModifierTap(legacyKeyCode: 59, modifiers: 0) == left, "a saved key code 59 without modifiers keeps working as a left Control tap")
+    check(ModifierTap(legacyKeyCode: 59, modifiers: shift) == nil && ModifierTap(legacyKeyCode: 49, modifiers: 0) == nil, "real key combinations are not taps")
+
+    let tapped = HotkeyConfiguration(
+        hotkeyModifiers: control | shift,
+        hotkeyModifierTap: either,
+        revertHotkeyModifierTap: ModifierTap(key: .option, side: .right)
+    )
+    check(KeyboardMonitor.hotkeyKind(forModifierTap: 62, hotkeys: tapped) == .hotkey, "a Control tap triggers correction")
+    check(KeyboardMonitor.hotkeyKind(forModifierTap: 61, hotkeys: tapped) == .revertHotkey, "a right Option tap triggers revert")
+    check(KeyboardMonitor.hotkeyKind(forModifierTap: 58, hotkeys: tapped) == nil, "an unconfigured tap does nothing")
+    let same = HotkeyConfiguration(hotkeyModifiers: 0, hotkeyModifierTap: left, revertHotkeyModifierTap: either)
+    check(KeyboardMonitor.hotkeyKind(forModifierTap: 59, hotkeys: same) == .hotkey, "correction wins when both shortcuts use the tap")
+    check(same.shortcutsOverlap, "overlapping taps are reported")
+    check(!HotkeyConfiguration(hotkeyModifiers: 0, hotkeyModifierTap: left, revertHotkeyModifierTap: ModifierTap(key: .control, side: .right)).shortcutsOverlap, "different sides do not overlap")
+    check(HotkeyConfiguration(hotkeyKeyCode: 49, hotkeyModifiers: control, revertHotkeyKeyCode: 49, revertHotkeyModifiers: control).shortcutsOverlap, "identical combinations overlap")
+    check(!HotkeyConfiguration(hotkeyModifiers: control | shift).shortcutsOverlap, "the default shortcuts do not overlap")
+}
+
+run("keyboard monitor classifies modifier taps without breaking combinations (#16)") {
+    func flagsEvent(_ keyCode: UInt16, _ flags: UInt64) -> CGEvent {
+        let event = CGEvent(keyboardEventSource: nil, virtualKey: keyCode, keyDown: true)!
+        event.type = .flagsChanged
+        event.flags = CGEventFlags(rawValue: flags)
+        return event
+    }
+    func keyEvent(_ keyCode: UInt16, _ flags: CGEventFlags) -> CGEvent {
+        let event = CGEvent(keyboardEventSource: nil, virtualKey: keyCode, keyDown: true)!
+        event.flags = flags
+        return event
+    }
+    let ms: UInt64 = 1_000_000
+    let control = CGEventFlags.maskControl.rawValue
+    let pressControl = control | 0x0001
+    let store = CaptureStateStore(context: context(), hotkeys: HotkeyConfiguration(
+        hotkeyKeyCode: 49,
+        hotkeyModifiers: CGEventFlags.maskControl.rawValue | CGEventFlags.maskShift.rawValue,
+        hotkeyModifierTap: ModifierTap(key: .control, side: .either)
+    ))
+    let monitor = KeyboardMonitor(captureState: store)
+
+    check(monitor.classifyForTesting(flagsEvent(59, pressControl), timestamp: 0) == nil, "pressing Control alone produces no input")
+    check(monitor.classifyForTesting(flagsEvent(59, 0), timestamp: 80 * ms) == .hotkey, "releasing it triggers the correction hotkey")
+
+    _ = monitor.classifyForTesting(flagsEvent(59, pressControl), timestamp: 0)
+    check(monitor.classifyForTesting(keyEvent(8, .maskControl), timestamp: 10 * ms) == .navigation, "Ctrl+C stays a normal shortcut")
+    check(monitor.classifyForTesting(flagsEvent(59, 0), timestamp: 20 * ms) == nil, "Control released after Ctrl+C does not correct")
+
+    _ = monitor.classifyForTesting(flagsEvent(59, pressControl), timestamp: 0)
+    let click = CGEvent(mouseEventSource: nil, mouseType: .leftMouseDown, mouseCursorPosition: .zero, mouseButton: .left)!
+    check(monitor.classifyForTesting(click, timestamp: 10 * ms) == .focusMayChange, "a Control-click is still a click")
+    check(monitor.classifyForTesting(flagsEvent(59, 0), timestamp: 20 * ms) == nil, "Control released after a click does not correct")
+
+    check(
+        monitor.classifyForTesting(keyEvent(49, [.maskControl, .maskShift]), timestamp: 0) != .hotkey,
+        "a configured tap replaces the saved key combination"
+    )
+
+    store.updateHotkeys(HotkeyConfiguration(
+        hotkeyModifiers: CGEventFlags.maskControl.rawValue | CGEventFlags.maskShift.rawValue,
+        revertHotkeyModifierTap: ModifierTap(key: .option, side: .right)
+    ))
+    check(monitor.classifyForTesting(keyEvent(49, [.maskControl, .maskShift]), timestamp: 0) == .hotkey, "without a tap the combination works as before")
+    check(monitor.classifyForTesting(flagsEvent(57, CGEventFlags.maskAlphaShift.rawValue), timestamp: 0) == nil, "Caps Lock no longer reverts once a revert tap replaces it")
+    _ = monitor.classifyForTesting(flagsEvent(61, CGEventFlags.maskAlternate.rawValue | 0x0040), timestamp: 0)
+    check(monitor.classifyForTesting(flagsEvent(61, 0), timestamp: 50 * ms) == .revertHotkey, "a right Option tap reverts")
+}
+
 run("layout-switch selection source script") {
     check(
         ScriptAnalyzer.containsScript(for: .english, in: "hello [test]"),
@@ -871,6 +1102,84 @@ run("undo generation") {
         context: otherApp,
         latest: moved
     ), "undo must not target a different app or context epoch")
+}
+
+run("SwitchFix's own layout switch keeps the correction revertable") {
+    let pid: pid_t = 100
+    let start = context(epoch: 4, pid: pid)
+    let store = CaptureStateStore(context: start, hotkeys: HotkeyConfiguration(hotkeyModifiers: 0))
+    let corrector = TextCorrector()
+    let engine = InputEngine(
+        captureState: store,
+        initialContext: start,
+        preferences: InputPreferencesSnapshot(isEnabled: true, correctionMode: .automatic),
+        corrector: corrector
+    )
+    let begin = store.snapshot()
+    corrector.recordUndoForTesting(CorrectionPlan(
+        trigger: .automaticBoundary,
+        boundarySequence: begin.latestPhysicalSequence,
+        contextEpoch: start.epoch,
+        targetPID: pid,
+        editGeneration: begin.editGeneration,
+        correctionEpoch: begin.correctionEpoch,
+        deleteCount: 7,
+        replacementText: "привет ",
+        originalText: "ghbdtn",
+        correctedText: "привет",
+        boundaryText: " ",
+        originalLayout: .english,
+        targetLayout: .russian
+    ))
+
+    // Mirrors AppDelegate: willSelect, then the input source notification, which refreshes the
+    // detection configuration (a new correction epoch) before publishing the generated context.
+    let willSelect = store.replaceContext(
+        frontmostPID: pid, appAllowed: true, layout: .russian,
+        inputSourceID: "com.test.russian", secureFocus: .unknown
+    )
+    engine.handleGeneratedLayoutContext(willSelect)
+    let notified = store.replaceContext(
+        frontmostPID: pid, appAllowed: true, layout: .russian,
+        inputSourceID: "com.test.russian", secureFocus: .unknown
+    )
+    engine.updateDetectionConfiguration(
+        allowedLayouts: [.english, .russian],
+        ukrainianFromVariant: .standard,
+        ukrainianToVariant: .standard
+    )
+    engine.handleGeneratedLayoutContext(notified)
+    guard let resolved = store.resolveFocus(.notSecure, frontmostPID: pid, epoch: notified.epoch) else {
+        check(false, "focus for the generated context must resolve")
+        return
+    }
+    engine.updateContext(resolved)
+    let drained = DispatchSemaphore(value: 0)
+    engine.drainPipeline { drained.signal() }
+    _ = drained.wait(timeout: .now() + 2)
+
+    let revert = store.capture(
+        timestamp: 1, kind: .revertHotkey, keyCode: 57, flagsRawValue: 0,
+        isAutorepeat: false, sourcePID: 1, sourceUserData: 0
+    )
+    guard let recorded = corrector.recordedUndoPlan else {
+        check(false, "the generated switch must keep the undo record")
+        return
+    }
+    check(TextCorrector.isUndoEligible(
+        recordedPlan: recorded,
+        sequence: revert.sequence,
+        context: resolved,
+        latest: store.snapshot()
+    ), "the revert hotkey must still undo a correction after SwitchFix's own layout switch")
+
+    engine.updatePreferences(InputPreferencesSnapshot(isEnabled: false, correctionMode: .automatic))
+    check(!TextCorrector.isUndoEligible(
+        recordedPlan: recorded,
+        sequence: revert.sequence,
+        context: resolved,
+        latest: store.snapshot()
+    ), "disabling SwitchFix must still make the correction unrevertable")
 }
 
 run("missing dictionary seam") {

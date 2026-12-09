@@ -25,11 +25,10 @@ A macOS menu bar utility that automatically corrects keyboard layout mistakes. T
 
 - **Automatic correction** — detects wrong-layout words on space/enter; when a later word confirms the mistake, it can also correct preceding words in the same typing run.
 - **Personal exceptions** — protect names, abbreviations, and other words from automatic correction in Settings. Explicit hotkey and layout-switch corrections still work.
-- **Hotkey mode** — correct only when you press Ctrl+Shift+Space (configurable).
+- **Hotkey mode** — correct only when you press Ctrl+Shift+Space (configurable), or a single modifier tap such as Control.
 - **Selection correction** — select text and press the hotkey to convert it.
 - **Permissions indicator** — shows the status of required macOS permissions in the app menu.
-- **Undo** — `Cmd+Z` within 5 seconds reverts the last correction.
-- **Revert hotkey** — `CapsLock` reverts the last correction (configurable).
+- **Revert hotkey** — press `CapsLock` (configurable) right after a correction to restore exactly what you typed. `Cmd+Z` is left to the app you are typing in and uses its own undo.
 - **Three languages** — English (US/ABC/British/Dvorak/Colemak), Ukrainian, and Russian, with native macOS language metadata used to discover installed layouts.
 - **Safer layout pairing** — English converts to your most recently used Cyrillic layout; Ukrainian and Russian text are never converted into each other.
 - **Smart filtering** — skips password fields, URLs, emails, camelCase, mixed scripts.
@@ -38,7 +37,7 @@ A macOS menu bar utility that automatically corrects keyboard layout mistakes. T
 
 ## Requirements
 
-- macOS 13.0 or later
+- macOS 14.0 or later. On macOS 13, use [SwitchFix 0.0.12](https://github.com/rundax/SwitchFix/releases/tag/v0.0.12), the last version that supports it.
 
 ## Installation
 
@@ -122,7 +121,15 @@ defaults write com.switchfix.app SwitchFix_revertHotkeyModifiers -int 0
 # Correction hotkey: Ctrl+Shift+Space
 defaults write com.switchfix.app SwitchFix_hotkeyKeyCode -int 49
 defaults write com.switchfix.app SwitchFix_hotkeyModifiers -int $((262144+131072))
+
+# Correction hotkey: a lone tap of the left Control key. Use control, option, shift or command
+# with left, right or either. The tap replaces the key combination above while it is set.
+defaults write com.switchfix.app SwitchFix_hotkeyModifierTap -string control.left
+# Back to the key combination:
+defaults write com.switchfix.app SwitchFix_hotkeyModifierTap -string ""
 ```
+
+`SwitchFix_revertHotkeyModifierTap` does the same for the revert shortcut. Restart SwitchFix after changing values from Terminal.
 
 ## How It Works
 

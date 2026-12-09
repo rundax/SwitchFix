@@ -22,6 +22,8 @@ public class PreferencesManager {
         static let hotkeyModifiers = "SwitchFix_hotkeyModifiers"
         static let revertHotkeyKeyCode = "SwitchFix_revertHotkeyKeyCode"
         static let revertHotkeyModifiers = "SwitchFix_revertHotkeyModifiers"
+        static let hotkeyModifierTap = "SwitchFix_hotkeyModifierTap"
+        static let revertHotkeyModifierTap = "SwitchFix_revertHotkeyModifierTap"
         static let enabledLayouts = "SwitchFix_enabledLayouts"
         static let lastCyrillicLayout = "SwitchFix_lastCyrillicLayout"
         static let legacyAllowCyrillicToCyrillic = "SwitchFix_allowCyrillicToCyrillic"
@@ -102,12 +104,10 @@ public class PreferencesManager {
     }
 
     public var launchAtLogin: Bool {
-        if #available(macOS 13.0, *) { return SMAppService.mainApp.status == .enabled }
-        return false
+        SMAppService.mainApp.status == .enabled
     }
 
     public var launchAtLoginMessage: String? {
-        guard #available(macOS 13.0, *) else { return "Launch at Login requires macOS 13 or later." }
         switch SMAppService.mainApp.status {
         case .requiresApproval:
             return "Allow SwitchFix under System Settings > General > Login Items."
@@ -121,15 +121,10 @@ public class PreferencesManager {
     public private(set) var launchAtLoginError: String?
 
     public var launchAtLoginStatus: SMAppService.Status {
-        if #available(macOS 13.0, *) { return SMAppService.mainApp.status }
-        return .notRegistered
+        SMAppService.mainApp.status
     }
 
     public func setLaunchAtLogin(_ enabled: Bool) {
-        guard #available(macOS 13.0, *) else {
-            launchAtLoginError = "Launch at Login requires macOS 13 or later."
-            return
-        }
         do {
             if enabled {
                 try SMAppService.mainApp.register()
@@ -212,6 +207,39 @@ public class PreferencesManager {
             defaults.set(newValue, forKey: Keys.revertHotkeyModifiers)
             NotificationCenter.default.post(name: .preferencesDidChange, object: nil)
         }
+    }
+
+    /// A lone modifier tap that replaces the correction key combination, such as `control.left`.
+    /// Saved combinations stay untouched, so clearing the tap restores them.
+    public var hotkeyModifierTap: ModifierTap? {
+        get { modifierTap(forKey: Keys.hotkeyModifierTap, keyCode: hotkeyKeyCode, modifiers: hotkeyModifiers) }
+        set { setModifierTap(newValue, forKey: Keys.hotkeyModifierTap, current: hotkeyModifierTap) }
+    }
+
+    /// A lone modifier tap that replaces the revert key combination.
+    public var revertHotkeyModifierTap: ModifierTap? {
+        get {
+            modifierTap(
+                forKey: Keys.revertHotkeyModifierTap,
+                keyCode: revertHotkeyKeyCode,
+                modifiers: revertHotkeyModifiers
+            )
+        }
+        set { setModifierTap(newValue, forKey: Keys.revertHotkeyModifierTap, current: revertHotkeyModifierTap) }
+    }
+
+    private func modifierTap(forKey key: String, keyCode: UInt16, modifiers: UInt64) -> ModifierTap? {
+        if let stored = defaults.string(forKey: key) {
+            return ModifierTap(storageValue: stored)
+        }
+        return ModifierTap(legacyKeyCode: keyCode, modifiers: modifiers)
+    }
+
+    private func setModifierTap(_ tap: ModifierTap?, forKey key: String, current: ModifierTap?) {
+        guard tap != current else { return }
+        // An empty value records "no tap", which also overrides a legacy modifier key code.
+        defaults.set(tap?.storageValue ?? "", forKey: key)
+        NotificationCenter.default.post(name: .preferencesDidChange, object: nil)
     }
 
     private init() {}

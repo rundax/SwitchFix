@@ -104,17 +104,24 @@ public struct HotkeyConfiguration: Equatable {
     public let hotkeyModifiers: UInt64
     public let revertHotkeyKeyCode: UInt16
     public let revertHotkeyModifiers: UInt64
+    /// When set, a lone tap of this modifier replaces the key combination above.
+    public let hotkeyModifierTap: ModifierTap?
+    public let revertHotkeyModifierTap: ModifierTap?
 
     public init(
         hotkeyKeyCode: UInt16 = 49,
         hotkeyModifiers: UInt64,
         revertHotkeyKeyCode: UInt16 = 57,
-        revertHotkeyModifiers: UInt64 = 0
+        revertHotkeyModifiers: UInt64 = 0,
+        hotkeyModifierTap: ModifierTap? = nil,
+        revertHotkeyModifierTap: ModifierTap? = nil
     ) {
         self.hotkeyKeyCode = hotkeyKeyCode
         self.hotkeyModifiers = hotkeyModifiers
         self.revertHotkeyKeyCode = revertHotkeyKeyCode
         self.revertHotkeyModifiers = revertHotkeyModifiers
+        self.hotkeyModifierTap = hotkeyModifierTap
+        self.revertHotkeyModifierTap = revertHotkeyModifierTap
     }
 }
 
@@ -292,6 +299,19 @@ public final class CaptureStateStore {
             value.context = context
             value.correctionAllowed = secureFocus == .notSecure
             return context
+        }
+    }
+
+    /// The live context while it still needs a focus query of its own: the same application with
+    /// focus not known to be editable. `resolveFocus` discards results for older epochs, so a
+    /// context replaced while a query was in flight would otherwise stay unresolved (#15).
+    public func contextAwaitingFocus(frontmostPID: pid_t) -> InputContextSnapshot? {
+        state.withLock { value in
+            guard value.context.frontmostPID == frontmostPID,
+                  value.context.secureFocus != .notSecure else {
+                return nil
+            }
+            return value.context
         }
     }
 

@@ -71,6 +71,8 @@ public struct InputStateMachine {
     private var untrackedDeleteCount = 0
     /// The buffer is invalid only because of a possible layout switch key pressed between words.
     private var isAwaitingLayoutSwitch = false
+    /// A hotkey emptied the buffer while its word stayed on screen right before the caret.
+    private var hotkeyLeftWordAtCaret = false
     /// Characters typed after repeated untracked deletes. They are never judged on their own,
     /// but stay recorded so a later correction of the same run can still reach them.
     private var untrackedFragment: String?
@@ -90,6 +92,9 @@ public struct InputStateMachine {
         let switchedBetweenWords = isAwaitingLayoutSwitch && layoutChanged
         let wordInProgress = self.context.frontmostPID == context.frontmostPID && !switchedBetweenWords &&
             (isInvalidUntilBoundary || !currentBuffer.isEmpty || untrackedFragment != nil)
+        // Only the focus result for the switch key keeps its epoch; a new epoch means focus moved.
+        let epochChanged = self.context.epoch != context.epoch
+        if self.context.frontmostPID != context.frontmostPID { hotkeyLeftWordAtCaret = false }
         self.context = context
         guard changed else { return [] }
         currentBuffer = ""
@@ -97,7 +102,7 @@ public struct InputStateMachine {
         untrackedFragment = nil
         untrackedDeleteCount = 0
         isInvalidUntilBoundary = wordInProgress
-        if layoutChanged || !wordInProgress { isAwaitingLayoutSwitch = false }
+        if epochChanged || layoutChanged || !wordInProgress { isAwaitingLayoutSwitch = false }
         return [.invalidate(.contextChanged)]
     }
 
@@ -137,7 +142,6 @@ public struct InputStateMachine {
 
     public mutating func consume(_ input: CapturedInput) -> [InputStateCommand] {
         guard input.sourceUserData != switchFixEventMarker else { return [] }
-        let wasAwaitingLayoutSwitch = isAwaitingLayoutSwitch
         isAwaitingLayoutSwitch = false
 
         guard input.context.epoch == context.epoch,
@@ -160,11 +164,12 @@ public struct InputStateMachine {
             // the caret. Ignore input until a boundary re-establishes a safe
             // word boundary.
             untrackedDeleteCount = 0
-            let betweenWords = !isInvalidUntilBoundary && currentBuffer.isEmpty && untrackedFragment == nil
+            let betweenWords = !isInvalidUntilBoundary && currentBuffer.isEmpty && !hotkeyLeftWordAtCaret
             invalidate(untilBoundary: true)
-            isAwaitingLayoutSwitch = input.mayBeLayoutSwitchKey && (betweenWords || wasAwaitingLayoutSwitch)
+            isAwaitingLayoutSwitch = input.mayBeLayoutSwitchKey && betweenWords
             return [.invalidate(.navigation)]
         case .focusMayChange:
+            hotkeyLeftWordAtCaret = false
             invalidate(untilBoundary: false)
             return [.invalidate(.focusChanged)]
         case .undo:
@@ -172,6 +177,7 @@ public struct InputStateMachine {
             return [.nativeUndo]
         case .hotkey:
             let word = currentBuffer.isEmpty ? nil : currentBuffer
+            if word != nil { hotkeyLeftWordAtCaret = true }
             // The correction rewrites these characters outside the event stream,
             // so the buffer must drop them; keeping them desyncs the buffer from
             // the screen and makes the next flush delete already-corrected text.
@@ -181,6 +187,7 @@ public struct InputStateMachine {
             return [.requestManualCorrection(word: word, sequence: input.sequence, context: input.context)]
         case .revertHotkey:
             let word = currentBuffer.isEmpty ? nil : currentBuffer
+            if word != nil { hotkeyLeftWordAtCaret = true }
             // Same desync hazard: whether the revert succeeds (original text is
             // restored) or falls back to a manual correction, the on-screen word
             // is rewritten without buffer-visible events.
@@ -256,6 +263,7 @@ public struct InputStateMachine {
         case .boundary(let boundary):
             let flushedWord = (!isInvalidUntilBoundary && !currentBuffer.isEmpty) ? currentBuffer : nil
             let heldFragment = isInvalidUntilBoundary ? untrackedFragment : nil
+            hotkeyLeftWordAtCaret = false
             currentBuffer = ""
             isInvalidUntilBoundary = false
             untrackedDeleteCount = 0

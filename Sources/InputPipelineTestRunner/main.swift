@@ -1919,11 +1919,12 @@ run("configuration change keeps the next word") {
 
 run("first word after a manual layout switch is judged") {
     // Same order as the app: key, focus result, configuration, then the new layout's context.
-    func bufferAfterSwitch(keys: [UInt16], typedBefore: String = "", typedDuring: String = "") -> String {
+    func bufferAfterSwitch(keys: [UInt16], typedBefore: String = "", hotkey: CapturedInput.Kind? = nil, focusMoves: Bool = false, typedDuring: String = "") -> String {
         var machine = automaticMachine(context(epoch: 1))
         var sequence: UInt64 = 0
         var epoch: UInt64 = 1
         type(typedBefore, into: &machine, from: &sequence, context: context(epoch: 1))
+        if let hotkey { _ = press(hotkey, into: &machine, from: &sequence, context: context(epoch: 1)) }
         for key in keys {
             epoch += 1
             sequence += 1
@@ -1933,6 +1934,10 @@ run("first word after a manual layout switch is judged") {
                 sequence: sequence, timestamp: sequence, kind: .navigation, keyCode: key, flagsRawValue: 0,
                 isAutorepeat: false, sourcePID: 1, sourceUserData: 0, context: unknown
             ))
+            if focusMoves {
+                epoch += 1
+                _ = machine.updateContext(context(epoch: epoch, focus: .unknown))
+            }
         }
         let resolved = context(epoch: epoch)
         _ = machine.updateContext(resolved)
@@ -1947,7 +1952,12 @@ run("first word after a manual layout switch is judged") {
     for (name, key) in [("Globe", 179), ("Control-Space", 49), ("F18", 79)] as [(String, UInt16)] {
         check(bufferAfterSwitch(keys: [key]) == "word", "\(name) between words keeps the next word")
     }
-    check(bufferAfterSwitch(keys: [79, 79]) == "word", "a repeated switch key keeps the next word")
+    check(bufferAfterSwitch(keys: [97, 49], focusMoves: true).isEmpty, "a switch after an F-key moved focus stays invalid")
+    check(bufferAfterSwitch(keys: [97], focusMoves: true).isEmpty, "moved focus ends the wait for a layout switch")
+    for hotkey in [CapturedInput.Kind.hotkey, .revertHotkey] {
+        check(bufferAfterSwitch(keys: [79], typedBefore: "gh", hotkey: hotkey).isEmpty, "\(hotkey) inside a word is not a word boundary")
+        check(bufferAfterSwitch(keys: [79], hotkey: hotkey) == "word", "\(hotkey) between words keeps the next word")
+    }
     check(bufferAfterSwitch(keys: [79], typedBefore: "gh").isEmpty, "a switch inside a word never buffers its tail")
     check(bufferAfterSwitch(keys: [79], typedDuring: "g").isEmpty, "a letter typed before the layout changes taints the word")
     check(bufferAfterSwitch(keys: [123]).isEmpty, "an arrow key may leave the caret inside a word")

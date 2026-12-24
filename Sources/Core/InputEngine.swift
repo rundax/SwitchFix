@@ -331,7 +331,7 @@ public final class InputEngine {
 
     private func process(_ input: CapturedInput) {
         latestProcessedSequence = input.sequence
-        logger.debug("input seq=\(input.sequence) keyCode=\(input.keyCode) autorepeat=\(input.isAutorepeat) srcPid=\(input.sourcePID)")
+        logger.debug("input seq=\(input.sequence) autorepeat=\(input.isAutorepeat) srcPid=\(input.sourcePID)")
 
         if input.kind.recordsUserEdit {
             correctionQueue.async { [weak self] in

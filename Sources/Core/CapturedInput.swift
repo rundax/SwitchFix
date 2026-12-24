@@ -83,6 +83,16 @@ public struct CapturedInput: Equatable {
         self.editGeneration = editGeneration
     }
 
+    /// Keys that commonly switch the input source and do not move the caret: Globe, F-keys, and
+    /// Space with modifiers. Arrows and other shortcuts may leave the caret inside a word.
+    var mayBeLayoutSwitchKey: Bool {
+        kind == .navigation && (
+            keyCode == KeyboardMonitor.globeKeyCode ||
+                keyCode == KeyboardMonitor.spaceKeyCode ||
+                KeyboardMonitor.functionKeyCodes.contains(keyCode)
+        )
+    }
+
     func replacingKind(_ kind: Kind) -> CapturedInput {
         CapturedInput(
             sequence: sequence,

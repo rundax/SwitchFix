@@ -44,7 +44,7 @@ public final class KeyboardMonitor {
     private var tapResetCount: UInt64 = 0
     private var consecutiveTapResets = 0
 
-    private static let spaceKeyCode: UInt16 = 49
+    static let spaceKeyCode: UInt16 = 49
     private static let returnKeyCode: UInt16 = 36
     private static let tabKeyCode: UInt16 = 48
     private static let escapeKeyCode: UInt16 = 53
@@ -52,7 +52,8 @@ public final class KeyboardMonitor {
     private static let capsLockKeyCode: UInt16 = 57
     private static let zKeyCode: UInt16 = 6
 
-    private static let functionKeyCodes: Set<UInt16> = Set([
+    static let globeKeyCode: UInt16 = 179
+    static let functionKeyCodes: Set<UInt16> = Set([
         122, 120, 99, 118, 96, 97, 98, 100, 101, 109, 103, 111,
         105, 107, 113, 106, 64, 79, 80,
     ])

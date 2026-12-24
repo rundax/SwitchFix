@@ -69,6 +69,8 @@ public struct InputStateMachine {
     public private(set) var run: [RunToken] = []
 
     private var untrackedDeleteCount = 0
+    /// The buffer is invalid only because of a possible layout switch key pressed between words.
+    private var isAwaitingLayoutSwitch = false
     /// Characters typed after repeated untracked deletes. They are never judged on their own,
     /// but stay recorded so a later correction of the same run can still reach them.
     private var untrackedFragment: String?
@@ -84,7 +86,9 @@ public struct InputStateMachine {
         let changed = self.context != context
         // In the same application the caret has not moved, so a word already in progress stays on
         // screen and only its tail would be buffered under the new context.
-        let wordInProgress = self.context.frontmostPID == context.frontmostPID &&
+        let layoutChanged = self.context.layout != context.layout || self.context.inputSourceID != context.inputSourceID
+        let switchedBetweenWords = isAwaitingLayoutSwitch && layoutChanged
+        let wordInProgress = self.context.frontmostPID == context.frontmostPID && !switchedBetweenWords &&
             (isInvalidUntilBoundary || !currentBuffer.isEmpty || untrackedFragment != nil)
         self.context = context
         guard changed else { return [] }
@@ -93,6 +97,7 @@ public struct InputStateMachine {
         untrackedFragment = nil
         untrackedDeleteCount = 0
         isInvalidUntilBoundary = wordInProgress
+        if layoutChanged || !wordInProgress { isAwaitingLayoutSwitch = false }
         return [.invalidate(.contextChanged)]
     }
 
@@ -106,7 +111,10 @@ public struct InputStateMachine {
     /// configuration. A word already in progress is skipped until its boundary, because only part
     /// of it would remain buffered; with nothing in progress the next word starts normally.
     public mutating func resetForConfigurationChange() {
+        // A layout change publishes its configuration before its context, so keep the pending switch.
+        let awaitingLayoutSwitch = isAwaitingLayoutSwitch
         invalidate(untilBoundary: isInvalidUntilBoundary || !currentBuffer.isEmpty || untrackedFragment != nil)
+        isAwaitingLayoutSwitch = awaitingLayoutSwitch
     }
 
     public mutating func updatePreferences(_ preferences: InputPreferencesSnapshot) -> [InputStateCommand] {
@@ -119,6 +127,7 @@ public struct InputStateMachine {
         untrackedFragment = nil
         untrackedDeleteCount = 0
         isInvalidUntilBoundary = false
+        isAwaitingLayoutSwitch = false
 
         if previous.isEnabled && !preferences.isEnabled {
             return [.invalidate(.disabled)]
@@ -128,6 +137,8 @@ public struct InputStateMachine {
 
     public mutating func consume(_ input: CapturedInput) -> [InputStateCommand] {
         guard input.sourceUserData != switchFixEventMarker else { return [] }
+        let wasAwaitingLayoutSwitch = isAwaitingLayoutSwitch
+        isAwaitingLayoutSwitch = false
 
         guard input.context.epoch == context.epoch,
               input.context.frontmostPID == context.frontmostPID,
@@ -149,7 +160,9 @@ public struct InputStateMachine {
             // the caret. Ignore input until a boundary re-establishes a safe
             // word boundary.
             untrackedDeleteCount = 0
+            let betweenWords = !isInvalidUntilBoundary && currentBuffer.isEmpty && untrackedFragment == nil
             invalidate(untilBoundary: true)
+            isAwaitingLayoutSwitch = input.mayBeLayoutSwitchKey && (betweenWords || wasAwaitingLayoutSwitch)
             return [.invalidate(.navigation)]
         case .focusMayChange:
             invalidate(untilBoundary: false)
@@ -295,6 +308,7 @@ public struct InputStateMachine {
         run = []
         untrackedFragment = nil
         isInvalidUntilBoundary = untilBoundary
+        isAwaitingLayoutSwitch = false
     }
 
     private mutating func commit(_ token: RunToken) {

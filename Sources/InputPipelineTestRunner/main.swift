@@ -1917,6 +1917,56 @@ run("configuration change keeps the next word") {
     check(flushes(commands) == ["next"], "a word in progress is skipped to its boundary, never judged as a fragment")
 }
 
+run("first word after a manual layout switch is judged") {
+    // Same order as the app: key, focus result, configuration, then the new layout's context.
+    func bufferAfterSwitch(keys: [UInt16], typedBefore: String = "", pressedBefore: CapturedInput.Kind? = nil, focusMoves: Bool = false, typedDuring: String = "") -> String {
+        var machine = automaticMachine(context(epoch: 1))
+        var sequence: UInt64 = 0
+        var epoch: UInt64 = 1
+        type(typedBefore, into: &machine, from: &sequence, context: context(epoch: 1))
+        if let pressedBefore { _ = press(pressedBefore, into: &machine, from: &sequence, context: context(epoch: 1)) }
+        for key in keys {
+            epoch += 1
+            sequence += 1
+            let unknown = context(epoch: epoch, focus: .unknown)
+            _ = machine.updateContext(unknown)
+            _ = machine.consume(CapturedInput(
+                sequence: sequence, timestamp: sequence, kind: .navigation, keyCode: key, flagsRawValue: 0,
+                isAutorepeat: false, sourcePID: 1, sourceUserData: 0, context: unknown
+            ))
+            if focusMoves {
+                epoch += 1
+                _ = machine.updateContext(context(epoch: epoch, focus: .unknown))
+            }
+        }
+        let resolved = context(epoch: epoch)
+        _ = machine.updateContext(resolved)
+        type(typedDuring, into: &machine, from: &sequence, context: resolved)
+        machine.resetForConfigurationChange()
+        let switched = context(epoch: epoch + 1, layout: .ukrainian, sourceID: "com.test.ukrainian")
+        _ = machine.updateContext(switched)
+        type("word", into: &machine, from: &sequence, context: switched)
+        return machine.currentBuffer
+    }
+
+    for (name, key) in [("Globe", 179), ("Control-Space", 49), ("F18", 79)] as [(String, UInt16)] {
+        check(bufferAfterSwitch(keys: [key]) == "word", "\(name) between words keeps the next word")
+    }
+    check(bufferAfterSwitch(keys: [97, 49], focusMoves: true).isEmpty, "a switch after an F-key moved focus stays invalid")
+    check(bufferAfterSwitch(keys: [97], focusMoves: true).isEmpty, "moved focus ends the wait for a layout switch")
+    for hotkey in [CapturedInput.Kind.hotkey, .revertHotkey] {
+        check(bufferAfterSwitch(keys: [79], typedBefore: "gh", pressedBefore: hotkey).isEmpty, "\(hotkey) inside a word is not a word boundary")
+        check(bufferAfterSwitch(keys: [79], pressedBefore: hotkey).isEmpty, "\(hotkey) may have rewritten a selected word at the caret")
+    }
+    check(bufferAfterSwitch(keys: [79], pressedBefore: .delete).isEmpty, "a delete into untracked text may leave the caret at a word")
+    check(bufferAfterSwitch(keys: [79], typedBefore: "g", pressedBefore: .delete) == "word", "deleting a tracked letter keeps the next word")
+    check(bufferAfterSwitch(keys: [79], typedBefore: "gh", pressedBefore: .boundary(" ")) == "word", "a finished word keeps the next word")
+    check(bufferAfterSwitch(keys: [79], typedBefore: "gh").isEmpty, "a switch inside a word never buffers its tail")
+    check(bufferAfterSwitch(keys: [79], typedDuring: "g").isEmpty, "a letter typed before the layout changes taints the word")
+    check(bufferAfterSwitch(keys: [123]).isEmpty, "an arrow key may leave the caret inside a word")
+    check(bufferAfterSwitch(keys: [123, 79]).isEmpty, "a switch after an arrow key stays invalid")
+}
+
 run("personal exceptions: explicit triggers bypass, automatic stays blocked") {
     let protected = PersonalExceptionsPolicy(words: ["protected"])
 
